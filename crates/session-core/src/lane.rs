@@ -134,7 +134,7 @@ fn is_compaction_summary(message: &Value) -> bool {
         Value::Array(blocks) => blocks.first().and_then(|block| block["text"].as_str()),
         _ => None,
     };
-    text.is_some_and(|text| text.starts_with(session_journal::context::COMPACTION_SUMMARY_PREFIX))
+    text.is_some_and(|text| text.starts_with(crate::storage_port::context::COMPACTION_SUMMARY_PREFIX))
 }
 
 /// One clock line (a user message) per [`clock_texts`] entry, with the index of the message it precedes.
@@ -219,7 +219,7 @@ pub fn add_result_footers(messages: &mut [Message], start_ms: i64) {
 /// Session messages as the model sees them (`convertToLlm`): custom roles become user messages, excluded bash runs
 /// are dropped.
 pub fn to_llm(messages: &[Value]) -> Vec<Message> {
-    session_journal::context::convert_to_llm(messages)
+    crate::storage_port::context::convert_to_llm(messages)
         .into_iter()
         .filter_map(|m| serde_json::from_value(m).ok())
         .collect()

@@ -1,0 +1,4 @@
+trace_normalization NoSecretLeak=holds DenialPreserved=holds Idempotent=holds
+broken_secret_leak NoSecretLeak=breaks DenialPreserved=holds Idempotent=holds
+broken_denial_collapse NoSecretLeak=holds DenialPreserved=breaks Idempotent=holds
+broken_non_idempotent NoSecretLeak=holds DenialPreserved=holds Idempotent=breaks

@@ -18,9 +18,14 @@ pub const RECOVERY_RESUME_ENV: &str = "ULTRON_RECOVERY_RESUME";
 #[path = "navigate.rs"]
 mod navigate;
 use crate::compose::{Runtime, Services};
-use crate::durable_store::{SharedSession, lock as lock_session};
 use crate::journal::RunJournal;
 use crate::lane::{self, Lane, Provider, api_supported};
+use crate::storage_port::journal_adapter::{JournalMetadata, JournalSession};
+use crate::storage_port::ns::{BRANCH_TIP, LANE_CONFIG, LANE_STATE, PENDING_ENTRY};
+use crate::storage_port::{
+    JournalSessionRepositoryAdapter, MAIN_LANE, PiSessionView, SessionLocator, SessionStorageAccess,
+    SessionStoragePort, SharedSessionRepository, SharedSessionStorage, StorageWriteOp, names, run, usage,
+};
 use crate::view;
 use crate::{ModelFlags, RunEnv, naming, pi_view};
 use agent::{AgentEvent, StreamFn};
@@ -28,13 +33,7 @@ use ai::{AbortSignal, AssistantMessage, Message, Model, SimpleStreamOptions, Str
 use jsrt::date::now_ms;
 use protocol::pi_message::text as message_text;
 use serde_json::{Map, Value, json};
-use session_file::SessionManager;
-use session_journal::ns::PENDING_ENTRY;
-use session_journal::ns::{BRANCH_TIP, LANE_CONFIG, LANE_STATE};
-use session_journal::repo::Metadata;
-use session_journal::run::{self, MAIN_LANE};
-use session_journal::{Session, SessionRepo, SystemClock, Write, names};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -191,7 +190,7 @@ pub struct OpenOptions {
     pub flags: ModelFlags,
     /// The session root (`<root>/--<cwd>--/<file>.jsonl`).
     pub session_root: PathBuf,
-    pub metadata: Metadata,
+    pub metadata: JournalMetadata,
     /// `print`, `json`, `rpc`, `interactive`.
     pub mode: String,
     pub services: Services,
@@ -210,13 +209,13 @@ pub struct Core {
     /// The key of each request's provider: `--api-key` for the starting model's, the profile's credentials for
     /// every provider, resolved per request.
     keys: crate::request_keys::Keys,
-    repo: SessionRepo,
+    repo: Option<SharedSessionRepository>,
     runtime: Runtime,
     provider: Arc<Provider>,
     model: Model,
     models: Vec<Model>,
     thinking: String,
-    session: SharedSession,
+    session: SharedSessionStorage,
     lane: Lane,
     tx: Sender<Input>,
     sink: EventSink,
@@ -360,23 +359,35 @@ fn unavailable_model(provider: &str, id: &str) -> Model {
 
 /// The lane configuration a session runs with: the session's own for a resumed session without model flags, else
 /// the flags' (written for a new session). Returns the stored configuration and the model it names.
-pub fn lane_config(flags: &ModelFlags, env: &RunEnv, session: Option<&mut Session>) -> Result<(Value, Model), String> {
-    open::lane_config_resolving(flags, env, session).map(|(config, model, _)| (config, model))
+pub fn lane_config_for_storage(
+    flags: &ModelFlags,
+    env: &RunEnv,
+    storage: Option<&dyn SessionStoragePort>,
+) -> Result<(Value, Model), String> {
+    open::lane_config_resolving(flags, env, storage).map(|(config, model, _)| (config, model))
+}
+
+pub fn lane_config(
+    flags: &ModelFlags,
+    env: &RunEnv,
+    session: Option<&mut JournalSession>,
+) -> Result<(Value, Model), String> {
+    match session {
+        Some(session) => session.with_storage(|storage| lane_config_for_storage(flags, env, Some(storage))),
+        None => lane_config_for_storage(flags, env, None),
+    }
 }
 
 /// Commit `usage` (an `ai::Usage` as JSON) as a usage row of its own, outside any turn, with `details` saying what
 /// spent it (`details.source`: `session-naming`, `judge`).
-pub fn record_usage_row(session: &mut Session, usage: Value, details: Value) -> Result<(), String> {
-    let id = session_journal::lock_clock(&session.clock()).next_id();
-    let mut row = Write::usage(&id, usage, None);
-    if let Write::Usage(fields) = &mut row {
-        fields.insert("details".into(), details);
-    }
-    session.commit(&[row]).map(|_| ())
+pub fn record_usage_row(storage: &dyn SessionStoragePort, usage_val: Value, details: Value) -> Result<(), String> {
+    let id = storage.next_id();
+    let row = StorageWriteOp::usage_row(&id, usage_val, None, false, Some(details));
+    storage.commit(&[row]).map(|_| ()).map_err(|err| err.to_string())
 }
 
 /// Apply a naming response: its usage as a row of its own, and its title while the name is still automatic.
-pub fn record_naming(session: &mut Session, response: &AssistantMessage) -> Result<(), String> {
+pub fn record_naming(session: &dyn SessionStoragePort, response: &AssistantMessage) -> Result<(), String> {
     let usage = serde_json::to_value(&response.usage).map_err(|e| e.to_string())?;
     record_usage_row(
         session,
@@ -398,7 +409,7 @@ impl Core {
         &self.thinking
     }
 
-    pub fn session(&self) -> SharedSession {
+    pub fn session(&self) -> SharedSessionStorage {
         self.session.clone()
     }
 
@@ -408,19 +419,17 @@ impl Core {
 
     /// The lane snapshot transcript state starts from (`LaneSnapshot`): the branch's entries, configuration, usage.
     pub fn snapshot(&self) -> Value {
-        let entries = lock_session(&self.session)
-            .branch_entries(MAIN_LANE)
-            .unwrap_or_default();
-        let mut usage = session_journal::usage::empty_usage();
-        for row in lock_session(&self.session).state().usage_rows() {
-            usage = session_journal::usage::add_usage(&usage, &row["usage"]);
+        let entries = self.session.branch_entries(MAIN_LANE).unwrap_or_default();
+        let mut total_usage = usage::empty_usage();
+        for row in self.session.usage_rows().unwrap_or_default() {
+            total_usage = usage::add_usage(&total_usage, &row["usage"]);
         }
         json!({
             "lane": MAIN_LANE,
             "transcript": entries,
-            "tipId": lock_session(&self.session).branch_tip(MAIN_LANE).flatten(),
+            "tipId": self.session.branch_tip(MAIN_LANE).ok().flatten().flatten(),
             "configuration": {"model": {"provider": self.model.provider, "modelId": self.model.id}, "thinkingLevel": self.thinking, "activeToolNames": ["rlm"]},
-            "stats": {"messageCount": entries.iter().filter(|e| e["type"] == "message").count(), "usage": usage},
+            "stats": {"messageCount": entries.iter().filter(|e| e["type"] == "message").count(), "usage": total_usage},
             "operation": null,
             "queues": [],
             "faulted": false,
@@ -509,7 +518,7 @@ impl Core {
 
     fn on_title_received(&mut self, response: &AssistantMessage) {
         self.naming = None;
-        if record_naming(&mut lock_session(&self.session), response).is_ok() {
+        if record_naming(self.session.as_ref(), response).is_ok() {
             self.name_changed();
         }
     }
@@ -530,7 +539,7 @@ impl Core {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if let Some(run) = self.run.as_mut() {
-                        run.journal.flush_held(&mut lock_session(&self.session));
+                        run.journal.flush_held(self.session.as_ref());
                     }
                 }
             }
@@ -544,7 +553,7 @@ impl Core {
     /// The session's name now (`session_name`, a Rust-only event the worker serves as `ultron.session-ops` state,
     /// not on the transcript).
     fn name_changed(&mut self) {
-        let name = lock_session(&self.session).name();
+        let name = self.session.session_name().ok().flatten();
         self.emit(WatchEvent::SessionName {
             lane: MAIN_LANE.into(),
             name,
@@ -553,7 +562,7 @@ impl Core {
 
     /// AgentSession `setSessionName`: `session_info_changed` to clients (Pi's RPC event).
     fn session_info_changed(&mut self) {
-        let name = lock_session(&self.session).name();
+        let name = self.session.session_name().ok().flatten();
         self.emit(WatchEvent::SessionInfoChanged {
             lane: MAIN_LANE.into(),
             name,
@@ -571,7 +580,8 @@ impl Core {
     /// Announce the entries and usage rows committed since the last announcement, as `entry_added` and `usage`
     /// events (a usage event carries the lane's totals after it).
     fn announce(&mut self) {
-        let entries: Vec<Value> = lock_session(&self.session).state().entries()[self.announced..].to_vec();
+        let all_entries = self.session.entries().unwrap_or_default();
+        let entries: Vec<Value> = all_entries.get(self.announced..).unwrap_or_default().to_vec();
         self.announced += entries.len();
         for entry in entries {
             let _ = self.context.entry_added(MAIN_LANE, &entry);
@@ -580,18 +590,11 @@ impl Core {
                 entry,
             });
         }
-        let rows: Vec<Value> = lock_session(&self.session)
-            .state()
-            .usage_rows()
-            .into_iter()
-            .cloned()
-            .collect();
+        let rows = self.session.usage_rows().unwrap_or_default();
         for index in self.announced_usage..rows.len() {
-            let totals = rows[..=index]
-                .iter()
-                .fold(session_journal::usage::empty_usage(), |total, row| {
-                    session_journal::usage::add_usage(&total, &row["usage"])
-                });
+            let totals = rows[..=index].iter().fold(usage::empty_usage(), |total, row| {
+                usage::add_usage(&total, &row["usage"])
+            });
             self.emit(WatchEvent::Usage {
                 lane: MAIN_LANE.into(),
                 row: rows[index].clone(),
@@ -602,28 +605,31 @@ impl Core {
     }
 
     fn tip(&self) -> Option<String> {
-        lock_session(&self.session).branch_tip(MAIN_LANE).flatten()
+        self.session.branch_tip(MAIN_LANE).ok().flatten().flatten()
     }
 
     /// The lane's stored state (`ultron.lane.state`), idle when none is stored.
     fn lane_state(&self) -> Value {
-        lock_session(&self.session)
+        self.session
             .value(LANE_STATE, MAIN_LANE)
-            .cloned()
+            .ok()
+            .flatten()
             .unwrap_or_else(|| json!({"currentOperationId": null, "lastOperationId": null, "inbox": []}))
     }
 
     /// Append a message to `main` outside a run (the lane's `appendMessage`: the entry, the new tip and the lane's
     /// state in one transaction) and announce the entry.
     fn append(&mut self, message: Value) -> Result<(), String> {
-        let id = session_journal::lock_clock(&lock_session(&self.session).clock()).next_id();
-        let entry = Write::message_entry(&id, self.tip().as_deref(), message);
+        let id = self.session.next_id();
+        let entry = StorageWriteOp::message_entry(&id, self.tip().as_deref(), message);
         let lane_state = self.lane_state();
-        lock_session(&self.session).commit(&[
-            entry,
-            Write::set(BRANCH_TIP, MAIN_LANE, id.into()),
-            Write::set(LANE_STATE, MAIN_LANE, lane_state),
-        ])?;
+        self.session
+            .commit(&[
+                entry,
+                StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, id.into()),
+                StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, lane_state),
+            ])
+            .map_err(|err| err.to_string())?;
         self.announce();
         Ok(())
     }
@@ -653,7 +659,11 @@ impl Core {
                 Ok(())
             }
             Some(queued) => self.commit_queued(queued, value),
-            None if !first => lock_session(&self.session).append_message(MAIN_LANE, value).map(drop),
+            None if !first => self
+                .session
+                .append_message(MAIN_LANE, value)
+                .map(drop)
+                .map_err(|err| err.to_string()),
             None => Ok(()),
         };
         if let Err(error) = committed {
@@ -667,12 +677,14 @@ impl Core {
 
     /// A queued message taken by the loop joins the branch under its pending entry's id.
     fn commit_queued(&mut self, queued: &Queued, message: Value) -> Result<(), String> {
-        let entry = Write::message_entry(&queued.entry_id, self.tip().as_deref(), message);
-        lock_session(&self.session).commit(&[
-            entry,
-            Write::delete(PENDING_ENTRY, &queued.entry_id),
-            Write::set(BRANCH_TIP, MAIN_LANE, queued.entry_id.clone().into()),
-        ])?;
+        let entry = StorageWriteOp::message_entry(&queued.entry_id, self.tip().as_deref(), message);
+        self.session
+            .commit(&[
+                entry,
+                StorageWriteOp::delete_value(PENDING_ENTRY, &queued.entry_id),
+                StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, queued.entry_id.clone().into()),
+            ])
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 
@@ -696,14 +708,16 @@ impl Core {
 
     /// Store the model and thinking level as the lane's configuration (`ultron.lane.config`).
     fn store_lane_config(&mut self) -> Result<(), String> {
-        let mut config = lock_session(&self.session)
-            .value(LANE_CONFIG, MAIN_LANE)
-            .cloned()
+        let existing = self.session.value(LANE_CONFIG, MAIN_LANE).ok().flatten();
+        let mut config = existing
+            .clone()
             .unwrap_or_else(|| run::lane_config("", "", "", &["rlm"]));
         config["model"] = json!({"provider": self.model.provider, "modelId": self.model.id});
         config["thinkingLevel"] = json!(self.thinking);
-        if lock_session(&self.session).value(LANE_CONFIG, MAIN_LANE) != Some(&config) {
-            lock_session(&self.session).commit(&[Write::set(LANE_CONFIG, MAIN_LANE, config)])?;
+        if existing.as_ref() != Some(&config) {
+            self.session
+                .commit(&[StorageWriteOp::set_value(LANE_CONFIG, MAIN_LANE, config)])
+                .map_err(|err| err.to_string())?;
         }
         Ok(())
     }
@@ -723,19 +737,22 @@ impl Core {
                 .push(Input::Op(Op::AppendCustom { custom_type, data }, reply));
             return;
         }
-        let id = session_journal::lock_clock(&lock_session(&self.session).clock()).next_id();
-        let entry = Write::custom_entry(
+        let id = self.session.next_id();
+        let entry = StorageWriteOp::custom_entry(
             &id,
             self.tip().as_deref(),
             &custom_type,
             Some(data).filter(|d| !d.is_null()),
         );
         let lane_state = self.lane_state();
-        let committed = lock_session(&self.session).commit(&[
-            entry,
-            Write::set(session_journal::ns::BRANCH_TIP, MAIN_LANE, id.into()),
-            Write::set(session_journal::ns::LANE_STATE, MAIN_LANE, lane_state),
-        ]);
+        let committed = self
+            .session
+            .commit(&[
+                entry,
+                StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, id.into()),
+                StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, lane_state),
+            ])
+            .map_err(|err| err.to_string());
         if committed.is_ok() {
             self.announce();
         }
@@ -813,7 +830,7 @@ impl Core {
         let Some(inputs) = self.inputs.take() else { return };
         while let Ok(input) = inputs.try_recv() {
             if let Input::Title(response) = input
-                && record_naming(&mut lock_session(&self.session), &response).is_ok()
+                && record_naming(self.session.as_ref(), &response).is_ok()
             {
                 self.name_changed();
             }
@@ -838,40 +855,69 @@ impl Core {
     }
 
     /// The Pi view of the session the read operations use.
-    fn pi(&self) -> SessionManager {
-        pi_view::pi_manager(&lock_session(&self.session))
+    pub(super) fn pi(&self) -> PiSessionView {
+        pi_view::pi_manager(self.session.as_ref())
     }
 
-    fn session_file(&self) -> String {
-        lock_session(&self.session).metadata().path.display().to_string()
+    pub(super) fn backing_path(&self) -> String {
+        self.session.metadata().backing_path.unwrap_or_default()
     }
+}
+
+/// Pluggable storage open options for [`Core::open_with_storage`] and [`spawn_with_storage`].
+pub struct StorageOpenOptions {
+    pub env: RunEnv,
+    pub flags: ModelFlags,
+    pub sessions_dir: PathBuf,
+    pub mode: String,
+    pub services: Services,
+    pub auto_name: bool,
+}
+
+fn spawn_actor(
+    trace_path: Option<String>,
+    open_core: impl FnOnce(Sender<Input>) -> Result<Core, String> + Send + 'static,
+) -> Result<(Sender<Input>, JoinHandle<()>, Value), String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let input = tx.clone();
+    let handle = std::thread::spawn(move || match open_core(input) {
+        Ok(core) => {
+            crate::startup_trace::trace_startup(trace_path.as_deref(), "worker.ready");
+            let ready = (core.snapshot(), core.model().clone(), core.thinking_level().to_string());
+            // Caller may have dropped receiver on cancellation; run loop exits cleanly if channel closed.
+            if ready_tx.send(Ok(ready)).is_ok() {
+                core.run_loop(rx);
+            }
+        }
+        Err(error) => {
+            drop(ready_tx.send(Err(error)));
+        }
+    });
+    let (snapshot, model, thinking) = ready_rx.recv().map_err(|e| e.to_string())??;
+    let mut summary = json!({"snapshot": snapshot, "model": serde_json::to_value(&model).unwrap_or(Value::Null)});
+    summary["thinkingLevel"] = json!(thinking);
+    Ok((tx, handle, summary))
 }
 
 /// Start an actor for `options` on its own thread; returns its input, or the open error.
 pub fn spawn(options: OpenOptions, sink: EventSink) -> Result<(Sender<Input>, JoinHandle<()>, Value), String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let input = tx.clone();
     let trace_path = (options.env.var)(crate::startup_trace::TRACE_ENV);
-    let handle = std::thread::spawn(move || match Core::open(options, input, sink) {
-        Ok(core) => {
-            crate::startup_trace::trace_startup(trace_path.as_deref(), "worker.ready");
-            let _ = ready_tx.send(Ok((
-                core.snapshot(),
-                core.model().clone(),
-                core.thinking_level().to_string(),
-            )));
-            core.run_loop(rx);
-        }
-        Err(error) => {
-            let _ = ready_tx.send(Err(error));
-        }
-    });
-    let ready = ready_rx.recv().map_err(|e| e.to_string())??;
-    let (snapshot, model, thinking) = ready;
-    let mut summary = json!({"snapshot": snapshot, "model": serde_json::to_value(&model).unwrap_or(Value::Null)});
-    summary["thinkingLevel"] = json!(thinking);
-    Ok((tx, handle, summary))
+    spawn_actor(trace_path, move |input| Core::open(options, input, sink))
+}
+
+/// Start an actor over any [`SharedSessionStorage`] (e.g. `MemorySessionStorage` or Roam SQLite).
+pub fn spawn_with_storage(
+    storage: SharedSessionStorage,
+    repository: Option<SharedSessionRepository>,
+    durable_override: Option<Box<dyn durable::Storage + Send>>,
+    options: StorageOpenOptions,
+    sink: EventSink,
+) -> Result<(Sender<Input>, JoinHandle<()>, Value), String> {
+    let trace_path = (options.env.var)(crate::startup_trace::TRACE_ENV);
+    spawn_actor(trace_path, move |input| {
+        Core::open_with_storage(storage, repository, durable_override, options, input, sink)
+    })
 }
 
 /// Run `op` on the actor and wait for its answer.

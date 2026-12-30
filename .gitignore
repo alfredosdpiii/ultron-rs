@@ -68,3 +68,7 @@ stitch/*/out/
 # Workbench desktop build and capture artifacts
 /apps/workbench/src-tauri/target/
 apps/workbench/capture/scenarios/node_modules/
+
+# Standalone React PWA shell build and deps
+apps/roam-web/node_modules/
+apps/roam-web/dist/

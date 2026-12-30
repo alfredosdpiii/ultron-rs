@@ -1,0 +1,7946 @@
+{
+  "oracle_commit": "d5c6ac06",
+  "role_at": [
+    {
+      "name": "lower one person",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "remove a group",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "invited, then given a group",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "a nearer, lower group row",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "two groups, one place",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "a group None, another group above",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "nearer group below farther one, no own row",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "person removed, group below",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "Admin from above passes None and Private",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "Private stops rows from above",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "no row: not present",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "a row elsewhere: not present",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Q",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "a row holds below",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "a row below does not hold above",
+      "who": "Kim",
+      "at": "P",
+      "private": [],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "own and group at one place: own decides",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "nearer group raises own",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "group Admin passes person None",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "person None then own row below",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "person None, group farther up",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "group None then its row below",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "group None ends it above too",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "row at Private place counts",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "Private above: rows below count",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "Private above: rows above stop",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "group Admin passes Private",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "own row above Private, group below",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "session own agents",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "agent:S1",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "agent:S1"
+        }
+      }
+    },
+    {
+      "name": "agent role elsewhere",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "agent:S1",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "agent:S1"
+        }
+      }
+    },
+    {
+      "name": "group row does not reach agent",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "elevation Admin there",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "agent:S1"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "agent:S1"
+        }
+      }
+    },
+    {
+      "name": "elevation Admin below",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "agent:S1"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "agent:S1"
+        }
+      }
+    },
+    {
+      "name": "elevation elsewhere",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [],
+      "elevations": [
+        {
+          "at": "Q",
+          "party": "agent:S1"
+        }
+      ],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "elevation passes Private",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "agent:S1",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "agent:S1"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "agent:S1"
+        }
+      }
+    },
+    {
+      "name": "elevation passes None",
+      "who": "agent:S1",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "agent:S1",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "agent:S1"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "agent:S1"
+        }
+      }
+    },
+    {
+      "name": "elevation on top of Editor with extras drops extras",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "acme.forums.moderator"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "group elevation",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "extras add from own and nearer group",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "acme.forums.moderator"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "acme.forums.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [
+          "acme.forums.moderator",
+          "acme.forums.helper"
+        ],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "Admin keeps zero extras",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "acme.forums.moderator"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "two groups same place union extras",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "a.x"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "a.y",
+            "a.x"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "a.x",
+          "a.y"
+        ],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_0",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_1",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_2",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [
+          "p.helper"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_3",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "P",
+          "party": "H"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_4",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_5",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [
+          "p.audit"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_6",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_7",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_8",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_9",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_10",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_11",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        },
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_12",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_13",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_14",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_15",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_16",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_17",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_18",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_19",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "p.mod",
+          "p.audit"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_20",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_21",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod",
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_22",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_23",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_24",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_25",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_26",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_27",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_28",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_29",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_30",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_31",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_32",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_33",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_34",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "p.mod"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_35",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_36",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [
+          "p.helper"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_37",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_38",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_39",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_40",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_41",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_42",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_43",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_44",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_45",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_46",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_47",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_48",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_49",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_50",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_51",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_52",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_53",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_54",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_55",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_56",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [
+          "p.audit"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_57",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_58",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_59",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_60",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_61",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_62",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_63",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "P",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_64",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_65",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_66",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_67",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_68",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_69",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_70",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_71",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_72",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_73",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_74",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_75",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "p.mod"
+        ],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_76",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_77",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_78",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_79",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_80",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_81",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_82",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [
+          "p.mod"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_83",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_84",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_85",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_86",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "p.helper",
+          "p.audit"
+        ],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_87",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_88",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_89",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_90",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_91",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [
+          "p.mod",
+          "p.helper"
+        ],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_92",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_93",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_94",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_95",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_96",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_97",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_98",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_99",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_100",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_101",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_102",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_103",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_104",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_105",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_106",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        },
+        {
+          "at": "P",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_107",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_108",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_109",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_110",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "p.audit"
+        ],
+        "decided": {
+          "at": "P",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_111",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_112",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_113",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_114",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_115",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_116",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_117",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_118",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_119",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_120",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_121",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_122",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_123",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_124",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "P",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_125",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_126",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_127",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_128",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_129",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_130",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_131",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "viewer",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_132",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.mod",
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        },
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_133",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_134",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        },
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_135",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_136",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "H"
+        },
+        {
+          "at": "S1",
+          "party": "H"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_137",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_138",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_139",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "G"
+        },
+        {
+          "at": "P",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_140",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_141",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      }
+    },
+    {
+      "name": "rand_role_142",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "Kim"
+        },
+        {
+          "at": "S1",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_143",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "editor",
+          "extras": [
+            "p.mod",
+            "p.helper",
+            "p.audit"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [
+          "p.mod",
+          "p.helper",
+          "p.audit"
+        ],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_144",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_145",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [],
+      "elevations": [
+        {
+          "at": "S1",
+          "party": "G"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_146",
+      "who": "Kim",
+      "at": "S1",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "Pi",
+          "party": "Kim"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    },
+    {
+      "name": "rand_role_147",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "Pi"
+      ],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.audit"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "participant",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [
+          "p.helper"
+        ],
+        "decided": {
+          "at": "S1",
+          "partyKey": "G"
+        }
+      }
+    },
+    {
+      "name": "rand_role_148",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "P"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": [
+            "p.mod"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "G",
+          "role": "viewer",
+          "extras": [
+            "p.mod",
+            "p.audit"
+          ]
+        },
+        {
+          "at": "P",
+          "party": "H",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "H",
+          "role": "viewer",
+          "extras": [
+            "p.mod"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "H"
+        }
+      }
+    },
+    {
+      "name": "rand_role_149",
+      "who": "Kim",
+      "at": "S1",
+      "private": [
+        "S1"
+      ],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "G",
+          "role": "none",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "Pi",
+          "party": "H",
+          "role": "participant",
+          "extras": [
+            "p.helper"
+          ]
+        },
+        {
+          "at": "S1",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "S1",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "S1",
+          "partyKey": "Kim"
+        }
+      }
+    }
+  ],
+  "thing_rung": [
+    {
+      "name": "below capped at Participant",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "S",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "S",
+          "partyKey": "Kim"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "home uncapped Editor",
+      "who": "Kim",
+      "through": "P",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "direct row on thing uncapped through S",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "N",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "S",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "N",
+          "partyKey": "Kim"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "direct row on thing without S presence is none through S",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "N",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "thing_none at home",
+      "who": "Kim",
+      "through": "P",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      },
+      "expected_thing_none": true
+    },
+    {
+      "name": "thing_none blocks S Editor",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "N",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        },
+        {
+          "at": "S",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      },
+      "expected_thing_none": true
+    },
+    {
+      "name": "thing_none blocks P Editor through S",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      },
+      "expected_thing_none": true
+    },
+    {
+      "name": "group thing_none blocks through S",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "G",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "none",
+        "extras": [],
+        "decided": null
+      },
+      "expected_thing_none": true
+    },
+    {
+      "name": "group thing_none but own P Editor decides",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "G",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "Kim"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "Admin from above passes thing_none",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "Pi",
+          "party": "Kim",
+          "role": "admin",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "Kim",
+          "role": "none",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "Pi",
+          "partyKey": "Kim"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "extras through S come only from home side",
+      "who": "Kim",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "P",
+          "party": "Kim",
+          "role": "viewer",
+          "extras": [
+            "acme.forums.helper"
+          ]
+        },
+        {
+          "at": "S",
+          "party": "Kim",
+          "role": "editor",
+          "extras": [
+            "acme.forums.moderator"
+          ]
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [
+          "acme.forums.helper"
+        ],
+        "decided": {
+          "at": "S",
+          "partyKey": "Kim"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "SessionAgent Editor in S capped at Participant on P thing",
+      "who": "agent:S",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "S",
+          "party": "agent:S",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "participant",
+        "extras": [],
+        "decided": {
+          "at": "S",
+          "partyKey": "agent:S"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "SessionAgent explicit Editor row on P thing is uncapped",
+      "who": "agent:S",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "S",
+          "party": "agent:S",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "agent:S",
+          "role": "editor",
+          "extras": []
+        }
+      ],
+      "elevations": [],
+      "expected": {
+        "role": "editor",
+        "extras": [],
+        "decided": {
+          "at": "N",
+          "partyKey": "agent:S"
+        }
+      },
+      "expected_thing_none": false
+    },
+    {
+      "name": "SessionAgent elevated at P gets Admin with no extras",
+      "who": "agent:S",
+      "through": "S",
+      "private": [],
+      "rows": [
+        {
+          "at": "S",
+          "party": "agent:S",
+          "role": "editor",
+          "extras": []
+        },
+        {
+          "at": "N",
+          "party": "agent:S",
+          "role": "participant",
+          "extras": [
+            "p.extra"
+          ]
+        }
+      ],
+      "elevations": [
+        {
+          "at": "P",
+          "party": "agent:S"
+        }
+      ],
+      "expected": {
+        "role": "admin",
+        "extras": [],
+        "decided": {
+          "at": "P",
+          "partyKey": "agent:S"
+        }
+      },
+      "expected_thing_none": false
+    }
+  ],
+  "override_state": {
+    "here_in_effect": {
+      "inEffect": {
+        "thing": "t-s",
+        "kind": "cfg.model",
+        "from": null,
+        "letIn": true,
+        "hidden": false,
+        "fixed": false,
+        "places": true
+      },
+      "here": true,
+      "hiddenAbove": [
+        {
+          "thing": "t-p",
+          "kind": "cfg.model",
+          "from": "p",
+          "letIn": true,
+          "hidden": true,
+          "fixed": false,
+          "places": true
+        }
+      ],
+      "changeHere": false,
+      "mine": {
+        "thing": "t-s",
+        "kind": "cfg.model",
+        "from": null,
+        "letIn": true,
+        "hidden": false,
+        "fixed": false,
+        "places": true
+      },
+      "useAbove": true,
+      "show": true,
+      "after": {
+        "thing": "t-pi",
+        "kind": "cfg.model",
+        "from": "pi",
+        "letIn": true,
+        "hidden": false,
+        "fixed": false,
+        "places": true
+      }
+    },
+    "inherited_with_hidden": {
+      "inEffect": {
+        "thing": "t-pi",
+        "kind": "cfg.model",
+        "from": "pi",
+        "letIn": true,
+        "hidden": false,
+        "fixed": false,
+        "places": true
+      },
+      "here": false,
+      "overrides": "t-pi",
+      "hiddenAbove": [
+        {
+          "thing": "t-p",
+          "kind": "cfg.model",
+          "from": "p",
+          "letIn": true,
+          "hidden": true,
+          "fixed": false,
+          "places": true
+        }
+      ],
+      "changeHere": true,
+      "useAbove": false,
+      "show": true,
+      "after": {
+        "thing": "t-pi",
+        "kind": "cfg.model",
+        "from": "pi",
+        "letIn": true,
+        "hidden": false,
+        "fixed": false,
+        "places": true
+      }
+    }
+  },
+  "view_order": {
+    "ws_page_default": {
+      "kind": "view",
+      "entry": {
+        "id": "chat",
+        "kinds": [
+          "session"
+        ],
+        "nests": true
+      }
+    },
+    "ws_tab_skips_non_nesting": {
+      "kind": "view",
+      "entry": {
+        "id": "chat",
+        "kinds": [
+          "session"
+        ],
+        "nests": true
+      }
+    },
+    "ws_opens_with": {
+      "kind": "view",
+      "entry": {
+        "id": "notes",
+        "nests": true
+      }
+    },
+    "thing_default": {
+      "kind": "view",
+      "entry": {
+        "id": "editor"
+      }
+    },
+    "thing_empty_settings": {
+      "kind": "settings"
+    },
+    "party_empty_none": {
+      "kind": "none"
+    }
+  }
+}

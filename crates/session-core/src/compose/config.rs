@@ -384,7 +384,7 @@ impl Config {
                 Arc::new(move || override_flag.unwrap_or_else(|| config::keys::orchestrator(reader().settings())));
             hooks.add(Box::new(host::orchestrator_guard::OrchestratorGuard::new(
                 self.workstream_dir.clone(),
-                session_journal::run::MAIN_LANE,
+                crate::storage_port::MAIN_LANE,
                 enabled,
             )));
         }

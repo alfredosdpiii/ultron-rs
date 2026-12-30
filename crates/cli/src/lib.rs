@@ -37,6 +37,7 @@ pub mod optimize;
 pub mod optimize_cli;
 pub mod print_mode;
 pub mod radius_relay;
+pub mod roam;
 pub mod rpc;
 pub mod sandbox_cli;
 pub mod schedule_cli;
@@ -320,6 +321,13 @@ const COMMANDS: &[Command] = &[
         proxy: false,
         typescript: false,
         run: |argv, env, out, err| Some(gc_cli::run(&argv[1..], env, out, err)),
+    },
+    Command {
+        names: &["roam"],
+        package_files: false,
+        proxy: false,
+        typescript: false,
+        run: |argv, env, out, err| Some(roam::run(&argv[1..], env, out, err)),
     },
 ];
 

@@ -1,5 +1,6 @@
 use super::{ABORT_REQUESTED, rlm_tool, text_block};
 use crate::compose::{Config, Runtime, RuntimeEvents, Stack};
+use crate::storage_port::MAIN_LANE;
 use agent::{AgentTool, AgentToolResult, ToolUpdate};
 use ai::http::BoxFuture;
 use ai::{AbortSignal, Message, Model, Tool, UserContent};
@@ -9,7 +10,6 @@ use host::secrets::OutputMasker;
 use kernel::Kernel;
 use lanes::{CellOutcome, Lanes};
 use serde_json::{Value, json};
-use session_journal::run::MAIN_LANE;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::pin;

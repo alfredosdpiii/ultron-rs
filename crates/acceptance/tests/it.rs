@@ -146,6 +146,10 @@ mod a56_shell_jobs;
 mod after_cell_hooks;
 #[path = "memory_rows_memorantado.rs"]
 mod memory_rows_memorantado;
+#[path = "roam_oracle.rs"]
+mod roam_oracle;
+#[path = "roam/release/mod.rs"]
+mod roam_release;
 #[path = "spawn_fork.rs"]
 mod spawn_fork;
 #[path = "w22_persona_rpc.rs"]

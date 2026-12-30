@@ -4,6 +4,8 @@
 //! transcript had not, then letting the runtime continue).
 
 use super::*;
+use crate::storage_port::ns::{OP_META, OP_STATE};
+use crate::storage_port::{context, run::OpAt, run::PortRun};
 use crate::turns::{Answer, Bridge, GenerationStart, Request, StartError, TurnCells, TurnModels};
 use agent::AgentToolResult;
 use durable::{ROOT_CONVERSATION_ID, SubmissionId, SubmissionStatus};
@@ -12,7 +14,6 @@ use harness::chat::{
     SubmissionDraft, ToolExecution, WhenBusy,
 };
 use harness::scheduler::{Cancel, Ctx, Registry};
-use session_journal::ns::{OP_META, OP_STATE};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A round whose answer the transcript holds: its calls `(id, name)`, and the results reported before a restart.
@@ -44,7 +45,8 @@ fn harness_error(error: harness::scheduler::HarnessError) -> String {
     reason = "internal wiring helper; parameters match distinct caller inputs"
 )]
 pub(super) fn open_durable(
-    session: &SharedSession,
+    session: &SharedSessionStorage,
+    durable_override: Option<Box<dyn durable::Storage + Send>>,
     tx: &Sender<Input>,
     lane: &Lane,
     provider: Arc<Provider>,
@@ -61,8 +63,12 @@ pub(super) fn open_durable(
     }));
     let observed = child_context.clone();
     let committed: crate::turns::Committed = Arc::new(move |entry| observed.committed(entry));
-    let storage = crate::durable_store::open(session.clone(), Some(crate::turns::observer(bridge.clone(), committed)))
-        .map_err(|e| e.message().to_string())?;
+    let storage = crate::durable_store::open_with_override(
+        session.clone(),
+        durable_override,
+        Some(crate::turns::observer(bridge.clone(), committed)),
+    )
+    .map_err(|e| e.message().to_string())?;
     let auto_retry = Arc::new(AtomicBool::new(true));
     let live = build_live_settings(env, queues, auto_retry.clone());
     let root_session = Arc::new(std::sync::OnceLock::new());
@@ -147,14 +153,14 @@ fn wire_delegation_hooks(lane: &Lane, children: &Arc<crate::subagents::DurableCh
 }
 
 fn build_child_transform(
-    session: &SharedSession,
+    session: &SharedSessionStorage,
     lane: &Lane,
     env: &RunEnv,
     subagents: Arc<crate::subagents::DurableChildren>,
     context: Arc<super::context_children::ChildContext>,
 ) -> crate::turns::TransformChild {
     let clock = lane::clock_enabled(env).then(|| lane::clock_zone(env));
-    let started = lock_session(session).metadata().created_at;
+    let started = session.metadata().created_at;
     let footers = (lane.stack.config().result_footer && started > 0).then_some(started);
     Arc::new(move |conversation, messages: &mut Vec<ai::Message>| {
         context.transform_request(conversation, messages);
@@ -235,12 +241,13 @@ pub struct ChildTurns {
 /// (`recordTurn(usageRootForLane(lane, runId))` in session-worker.ts's `after_response` hook), so per-root turn,
 /// token and cost limits count the whole tree and the budget gate sees every response.
 pub fn child_chat_options(
-    session: &SharedSession,
+    session: &(impl crate::storage_port::IntoSharedSessionStorage + Clone),
     lane: &Lane,
     children: &Arc<crate::subagents::DurableChildren>,
     env: &RunEnv,
     turns: ChildTurns,
 ) -> ChatOptions {
+    let session = session.clone().into_shared_storage();
     let ChildTurns {
         bridge,
         provider,
@@ -297,8 +304,7 @@ pub fn child_chat_options(
             }
             crate::view_images::apply_image_budget(messages, image_budget);
         })),
-        trace: crate::request_trace::RequestTrace::from_env(&*env.var)
-            .map(|trace| (trace, lock_session(session).id().to_string())),
+        trace: crate::request_trace::RequestTrace::from_env(&*env.var).map(|trace| (trace, session.session_id())),
     };
     let cells = TurnCells {
         bridge,
@@ -576,11 +582,12 @@ impl Core {
         let Some(operation) = run.journal.run().map(|r| r.operation_id().to_string()) else {
             return false;
         };
-        lock_session(&self.session)
-            .value(session_journal::ns::OP_STATE, &operation)
+        self.session
+            .value(OP_STATE, &operation)
+            .ok()
+            .flatten()
             .is_some_and(|state| {
-                use session_journal::run::OpAt;
-                let continuation = match OpAt::of(state) {
+                let continuation = match OpAt::of(&state) {
                     Some(OpAt::Checkpoint) => &state["continuation"],
                     Some(at) if at.is_summary() => &state["task"]["boundary"]["resumeAfter"]["continuation"],
                     _ => return false,
@@ -633,14 +640,13 @@ impl Core {
     /// progress (`fromTipId`): the run is split by entry, so a context edit that omits or replaces an entry on
     /// either side never moves the boundary.
     fn context_entries(&self, source_tip: Option<&str>) -> Result<(Vec<Value>, usize), String> {
-        let session = lock_session(&self.session);
-        let before: std::collections::HashSet<&str> = session
-            .state()
-            .branch_path_refs(source_tip)?
-            .into_iter()
-            .filter_map(|entry| entry["id"].as_str())
+        let path_before = self.session.branch_path(source_tip).map_err(|err| err.to_string())?;
+        let before: std::collections::HashSet<String> = path_before
+            .iter()
+            .filter_map(|entry| entry["id"].as_str().map(str::to_string))
             .collect();
-        let entries = session_journal::context::build_context_entries(&session.branch_entry_refs(MAIN_LANE)?);
+        let branch = self.session.branch_entries(MAIN_LANE).map_err(|err| err.to_string())?;
+        let entries = context::build_context_entries(&branch);
         let mut split = entries
             .iter()
             .take_while(|entry| entry["id"].as_str().is_some_and(|id| before.contains(id)))
@@ -666,7 +672,7 @@ impl Core {
                 if entry["type"] == "message" && message["role"] == "assistant" && message["stopReason"] == "error" {
                     return vec![message.clone()];
                 }
-                session_journal::context::entry_context_messages(entry)
+                context::entry_context_messages(entry)
             })
             .collect())
     }
@@ -674,10 +680,7 @@ impl Core {
     /// The branch's context messages as committed (from the newest compaction, its kept messages included).
     fn context_messages(&self, source_tip: Option<&str>) -> Result<Vec<Value>, String> {
         let (entries, _) = self.context_entries(source_tip)?;
-        Ok(entries
-            .iter()
-            .flat_map(session_journal::context::entry_context_messages)
-            .collect())
+        Ok(entries.iter().flat_map(context::entry_context_messages).collect())
     }
 
     /// The request the agent loop would send now: the system message, the history before the run's prompt with
@@ -685,9 +688,8 @@ impl Core {
     /// and pinned items a compaction cut off shown again after its summary.
     fn request_messages(&self, source_tip: Option<&str>) -> Result<Vec<Message>, String> {
         let (entries, split) = self.context_entries(source_tip)?;
-        let applied = session_journal::context::apply_context_edits(&entries);
-        let project =
-            |entries: &[Value]| session_journal::context::project_context_entries(entries, context_lane::PROJECTORS);
+        let applied = context::apply_context_edits(&entries);
+        let project = |entries: &[Value]| context::project_context_entries(entries, context_lane::PROJECTORS);
         let mut history = project(&applied[..split]);
         let run = project(&applied[split..]);
         if let Ok(Some(kept)) = self.context.transform_context(MAIN_LANE, &history) {
@@ -710,7 +712,7 @@ impl Core {
             .collect();
         messages.extend(lane::to_llm(&history));
         messages.extend(lane::to_llm(&run));
-        let started = lock_session(&self.session).metadata().created_at;
+        let started = self.session.metadata().created_at;
         if self.runtime.config.result_footer && started > 0 {
             lane::add_result_footers(&mut messages, started);
         }
@@ -846,32 +848,37 @@ impl Core {
     /// committed. Returns the resumed run's id.
     pub(super) fn reopen_run(&mut self, operation_id: &str) -> Result<String, String> {
         let model = (self.model.max_tokens, self.model.context_window);
-        let (mut journal, meta, state) = {
-            let session = lock_session(&self.session);
-            (
-                RunJournal::reopen(&session, operation_id, model)?,
-                session.value(OP_META, operation_id).cloned().unwrap_or(Value::Null),
-                session.value(OP_STATE, operation_id).cloned().unwrap_or(Value::Null),
-            )
-        };
+        let mut journal = RunJournal::reopen(self.session.as_ref(), operation_id, model)?;
+        let meta = self
+            .session
+            .value(OP_META, operation_id)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
+        let state = self
+            .session
+            .value(OP_STATE, operation_id)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
         let prompt_entry = meta["intent"]["promptEntryIds"][0]
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let prompt = lock_session(&self.session)
-            .state()
+        let prompt = self
+            .session
             .entry(&prompt_entry)
+            .ok()
+            .flatten()
             .map_or(Value::Null, |entry| entry["message"].clone());
         let cancelled = state["control"]["status"] == "cancel_requested";
-        let resume_overflow = session_journal::run::Run::open_compaction(&lock_session(&self.session), operation_id)
+        let resume_overflow = PortRun::open_compaction(self.session.as_ref(), operation_id)
             .filter(|open| open.reason == "overflow")
             .map(|open| open.resume_after);
         journal.ledger_counts_turns();
         let id = jsrt::random::uuid_v7(now_ms());
         let source_tip = meta["sourceTipId"].as_str().map(str::to_string);
-        let unreported = journal
-            .run()
-            .map_or_default(session_journal::run::Run::unreported_calls);
+        let unreported = journal.run().map_or_default(PortRun::unreported_calls);
         let submission = self
             .durable
             .chat

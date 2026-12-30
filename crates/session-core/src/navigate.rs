@@ -17,13 +17,11 @@
 use super::Core;
 use super::compacting::{AttemptFn, RetryStep, Summarizer};
 use crate::compaction_op::CompactionOp;
-use crate::durable_store::lock as lock_session;
+use crate::storage_port::ns::ENTRY_LABEL;
+use crate::storage_port::{MAIN_LANE, StorageWriteOp};
 use jsrt::date::now_ms;
 use protocol::watch::{Ended, Failure, WatchEvent};
 use serde_json::{Map, Value, json};
-use session_journal::Write;
-use session_journal::ns::ENTRY_LABEL;
-use session_journal::run::MAIN_LANE;
 use std::sync::Arc;
 
 /// Tokens kept free when choosing branch history to summarize (upstream default).
@@ -110,12 +108,7 @@ impl Core {
             return Err("Root navigation cannot set a label".into());
         }
         let selected = match &target {
-            Some(id) => Some(
-                self.pi()
-                    .entry(id)
-                    .cloned()
-                    .ok_or_else(|| format!("Entry {id} not found"))?,
-            ),
+            Some(id) => Some(self.pi().entry(id).ok_or_else(|| format!("Entry {id} not found"))?),
             None => None,
         };
         self.observer.branch_changed();
@@ -150,7 +143,7 @@ impl Core {
     ) -> Result<Option<String>, String> {
         let pi = self.pi();
         let (entries, _common_ancestor) = match &request.target {
-            Some(target) => compaction::collect_entries_for_branch_summary(&pi, tip.as_deref(), target),
+            Some(target) => pi.collect_entries_for_branch_summary(tip.as_deref(), target),
             None => (Vec::new(), None),
         };
         if !request.summarize || entries.is_empty() {
@@ -158,7 +151,7 @@ impl Core {
         }
         let preparation = compaction::prepare_branch_entries(&entries, 0);
         let op = CompactionOp::begin_navigation(
-            &mut lock_session(&self.session),
+            self.session.as_ref(),
             request.leaf.as_deref(),
             &preparation,
             request.instructions.as_deref(),
@@ -176,14 +169,14 @@ impl Core {
 
     fn navigate_direct(&mut self, tip: &Option<String>, request: &Request) -> Result<Option<String>, String> {
         let op = CompactionOp::begin_direct_navigation(
-            &mut lock_session(&self.session),
+            self.session.as_ref(),
             request.leaf.as_deref(),
             request.label.as_deref(),
             request.target.as_deref(),
         )?;
         let operation = op.operation_id().to_string();
         self.navigation_start(&operation, &request.leaf);
-        let committed = op.commit_navigation(&mut lock_session(&self.session));
+        let committed = op.commit_navigation(self.session.as_ref());
         let ended = match &committed {
             Ok(new_tip) => Ok(json!(new_tip)),
             Err(error) => Err(Stopped::Failed(error.clone())),
@@ -202,10 +195,9 @@ impl Core {
         match self.summarized(op, request, entries, signal) {
             Ok(done) => Ok(done),
             Err((stopped, Some(op))) => {
-                let mut session = lock_session(&self.session);
                 let closed = match &stopped {
-                    Stopped::Aborted => (*op).abort(&mut session),
-                    Stopped::Failed(message) => (*op).fail(&mut session, message),
+                    Stopped::Aborted => (*op).abort(self.session.as_ref()),
+                    Stopped::Failed(message) => (*op).fail(self.session.as_ref(), message),
                 };
                 Err(closed.err().map_or(stopped, Stopped::Failed))
             }
@@ -227,7 +219,7 @@ impl Core {
         }
         let session = &self.session.clone();
         let retry = self.summary_retry();
-        if let Err(error) = op.request(&mut lock_session(session), retry) {
+        if let Err(error) = op.request(session.as_ref(), retry) {
             return Err((Stopped::Failed(error), Some(Box::new(op))));
         }
         let summarizer: Summarizer = self.summarizer();
@@ -236,8 +228,7 @@ impl Core {
         let attempt: AttemptFn<compaction::BranchSummary> =
             Arc::new(move || summarizer.branch(&entries, instructions.as_deref(), replace, RESERVE_TOKENS, &cancel));
         let ids = (op.operation_id().to_string(), op.task_id().to_string());
-        let mut journal =
-            |core: &mut Core, step: RetryStep<'_>| op.journal_step(&mut lock_session(&core.session), step);
+        let mut journal = |core: &mut Core, step: RetryStep<'_>| op.journal_step(core.session.as_ref(), step);
         let (result, _) = self.summary_attempts(
             signal,
             retry,
@@ -265,14 +256,14 @@ impl Core {
         );
         if let Some(usage) = summary.usage {
             let usage = serde_json::to_value(&usage).unwrap_or(Value::Null);
-            if let Err(error) = op.record_usage(&mut lock_session(session), &usage) {
+            if let Err(error) = op.record_usage(session.as_ref(), &usage) {
                 return Err((Stopped::Failed(error), Some(Box::new(op))));
             }
             entry.insert("usage".into(), usage);
         }
         entry.insert("fromHook".into(), false.into());
         let id = op
-            .complete_navigation(&mut lock_session(session), entry, None)
+            .complete_navigation(session.as_ref(), entry, None)
             .map_err(|e| (Stopped::Failed(e), None))?;
         Ok(id)
     }
@@ -310,11 +301,12 @@ impl Core {
     /// (`PiSessionView.tree`): `{tree, leafId}`.
     pub(super) fn labeled_tree(&self) -> Value {
         let pi = self.pi();
-        let labels: std::collections::HashMap<String, Value> = lock_session(&self.session)
-            .state()
+        let labels: std::collections::HashMap<String, Value> = self
+            .session
             .scan_values(ENTRY_LABEL, "")
+            .unwrap_or_default()
             .into_iter()
-            .map(|v| (v.key.clone(), v.value.clone()))
+            .map(|v| (v.key, v.value))
             .collect();
         let mut tree = crate::view::tree(&pi);
         let mut stack: Vec<&mut Value> = tree.as_array_mut().into_iter().flatten().collect();
@@ -337,15 +329,15 @@ impl Core {
                 stack.extend(children.iter_mut());
             }
         }
-        json!({"tree": tree, "leafId": pi.leaf_id().cloned().unwrap_or(Value::Null)})
+        json!({"tree": tree, "leafId": pi.leaf_id().unwrap_or(Value::Null)})
     }
 
     /// `setLabel`: label entry `entry_id` (`None` or empty removes the label).
     pub(super) fn set_label(&mut self, entry_id: &str, label: Option<&str>) -> Result<(), String> {
         let write = match label.filter(|l| !l.is_empty()) {
-            Some(label) => Write::set(ENTRY_LABEL, entry_id, label.into()),
-            None => Write::delete(ENTRY_LABEL, entry_id),
+            Some(label) => StorageWriteOp::set_value(ENTRY_LABEL, entry_id, label.into()),
+            None => StorageWriteOp::delete_value(ENTRY_LABEL, entry_id),
         };
-        lock_session(&self.session).commit(&[write]).map(|_| ())
+        self.session.commit(&[write]).map(|_| ()).map_err(|err| err.to_string())
     }
 }

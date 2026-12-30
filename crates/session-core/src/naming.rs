@@ -1,5 +1,5 @@
 //! Session naming by one small model call. The deterministic name from the first prompt
-//! (`session_journal::names::auto_name`) is written at once; this asks a cheap model for a better title, which
+//! (`crate::storage_port::names::auto_name`) is written at once; this asks a cheap model for a better title, which
 //! replaces it only while the name is still the automatic one. Settings: `sessionNaming.enabled` (default true)
 //! and `sessionNaming.model` (`provider/id`, or an id of the session's provider). The model defaults to the
 //! session provider's cheapest catalog model, else the session model.
@@ -179,5 +179,5 @@ pub fn title_of(message: &AssistantMessage) -> Option<String> {
             _ => None,
         })
         .collect();
-    session_journal::names::clean_title(&text)
+    crate::storage_port::names::clean_title(&text)
 }

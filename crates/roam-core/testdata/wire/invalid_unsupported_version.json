@@ -1,0 +1,9 @@
+{
+  "version": 99,
+  "tag": "chord_hold",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "payload": {
+    "kind": "hold",
+    "hold": 1
+  }
+}

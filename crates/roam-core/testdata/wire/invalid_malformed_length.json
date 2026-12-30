@@ -1,0 +1,10 @@
+{
+  "version": 6,
+  "tag": "chord_state",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "frame_length": 4096,
+  "payload": {
+    "kind": "state",
+    "holds": []
+  }
+}

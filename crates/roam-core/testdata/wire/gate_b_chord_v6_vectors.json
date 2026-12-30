@@ -1,0 +1,268 @@
+{
+  "schema_version": 1,
+  "oracle": {
+    "repository": "earendil-works/pi",
+    "commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+    "node_version": "v26.13.1"
+  },
+  "chord_wire_v6": {
+    "protocol_version": 6,
+    "transport": {
+      "path": "/chord",
+      "websocket_frame_type": "binary",
+      "text_frame_behavior": "close_link",
+      "compress_above_bytes": 16384,
+      "deflated_part_length_encoding": "byte_length * 2 + (deflated ? 1 : 0)"
+    },
+    "kind_byte_flags": {
+      "ORIGIN": "0x80",
+      "TRACE": "0x40",
+      "OLD_OR_EVENT_ACK": "0x20"
+    },
+    "limits": {
+      "NAME_LENGTH": 256,
+      "CARRIER": {
+        "keys": 8,
+        "length": 256
+      },
+      "CHAIN": 32,
+      "RETRY_HOPS": 16
+    },
+    "cause_kinds": [
+      "transient",
+      "broken",
+      "waiting",
+      "denied"
+    ],
+    "error_reasons": {
+      "invalid": [
+        "args",
+        "params",
+        "member",
+        "host_address",
+        "reentrant",
+        "read_after_bulk",
+        "cycle"
+      ],
+      "contract_mismatch": [
+        "updating"
+      ],
+      "forbidden": [
+        "revoked"
+      ],
+      "gone": [],
+      "not_ready": [],
+      "released": [
+        "ended",
+        "closed",
+        "settled",
+        "version",
+        "discarded"
+      ],
+      "too_large": [
+        "part"
+      ],
+      "unavailable": [
+        "locked",
+        "park_timeout",
+        "busy",
+        "storage_failed",
+        "undeclared",
+        "version",
+        "reload_cycle"
+      ],
+      "aborted": []
+    },
+    "vectors": [
+      {
+        "name": "hello_trusted_no_window",
+        "kind": "hello",
+        "kind_byte_hex": "0x00",
+        "byte_length": 19,
+        "hex": "00060194b45c7e207000800000000000000100"
+      },
+      {
+        "name": "hello_untrusted_window_16",
+        "kind": "hello",
+        "kind_byte_hex": "0x00",
+        "byte_length": 19,
+        "hex": "00060194b45c7e207000800000000000000110"
+      },
+      {
+        "name": "hold_basic",
+        "kind": "hold",
+        "kind_byte_hex": "0x01",
+        "byte_length": 55,
+        "hex": "01011061636d652e74616c6c792e74616c6c79010123456789abcdef1e7b2274616c6c79223a22745f31227d06736572766572027b7d00"
+      },
+      {
+        "name": "hold_full_relay_flags",
+        "kind": "hold",
+        "kind_byte_hex": "0xc1",
+        "byte_length": 199,
+        "hex": "c107497b227472616365706172656e74223a2230302d34626639326633353737623334646136613363653932396430653065343733362d303066303637616130626139303262372d3031227d021061636d652e74616c6c792e74616c6c79010123456789abcdef1e7b2274616c6c79223a22745f32227d06736572766572027b7d3f1c7b226b696e64223a22706572736f6e222c226964223a22705f31227d0194b45c7e2070008000000000000002010194b45c7e207000800000000000000180800402000203"
+      },
+      {
+        "name": "follow",
+        "kind": "follow",
+        "kind_byte_hex": "0x13",
+        "byte_length": 6,
+        "hex": "130102000102"
+      },
+      {
+        "name": "release",
+        "kind": "release",
+        "kind_byte_hex": "0x82",
+        "byte_length": 3,
+        "hex": "820702"
+      },
+      {
+        "name": "call_plain",
+        "kind": "call",
+        "kind_byte_hex": "0x03",
+        "byte_length": 14,
+        "hex": "030a010001107b226279223a357d"
+      },
+      {
+        "name": "call_old_with_segments_and_trace",
+        "kind": "call",
+        "kind_byte_hex": "0xe3",
+        "byte_length": 108,
+        "hex": "e303497b227472616365706172656e74223a2230302d30313233343536373839616263646566303132333435363738396162636465662d303132333435363738396162636465662d3031227d0b0101032a7b22626c6f62223a7b22246279746573223a307d7d0104deadbeef"
+      },
+      {
+        "name": "abort",
+        "kind": "abort",
+        "kind_byte_hex": "0x04",
+        "byte_length": 2,
+        "hex": "040a"
+      },
+      {
+        "name": "bound_with_deflated_part",
+        "kind": "bound",
+        "kind_byte_hex": "0x05",
+        "byte_length": 42,
+        "hex": "05010102000102000434320137ab564acf4fcc51b2323430d051cacb2f4955b2524aa41028d502000102"
+      },
+      {
+        "name": "state_delta_retired_fresh",
+        "kind": "state",
+        "kind_byte_hex": "0x06",
+        "byte_length": 22,
+        "hex": "0601010100145b5b2272222c34335d5d030101010002"
+      },
+      {
+        "name": "failed_transient_with_retry",
+        "kind": "failed",
+        "kind_byte_hex": "0x07",
+        "byte_length": 91,
+        "hex": "070100557b226b696e64223a2263686f7264222c226572726f72223a7b22636f6465223a22756e617661696c61626c65222c22726561736f6e223a2262757379222c226d657373616765223a2274727920616761696e227d7dfb01"
+      },
+      {
+        "name": "failed_denied_plugin",
+        "kind": "failed",
+        "kind_byte_hex": "0x07",
+        "byte_length": 85,
+        "hex": "070103507b226b696e64223a22706c7567696e222c22636f6465223a2274616c6c792e6d616e79222c226d657373616765223a226e65656473204d616e79222c2264657461696c73223a7b226d6178223a317d7d00"
+      },
+      {
+        "name": "result_with_bytes",
+        "kind": "result",
+        "kind_byte_hex": "0x08",
+        "byte_length": 40,
+        "hex": "080a033e7b22636f756e74223a34332c22726177223a7b22246279746573223a307d7d0103010203"
+      },
+      {
+        "name": "result_null_absent",
+        "kind": "result",
+        "kind_byte_hex": "0x08",
+        "byte_length": 3,
+        "hex": "080c00"
+      },
+      {
+        "name": "error_chord",
+        "kind": "error",
+        "kind_byte_hex": "0x09",
+        "byte_length": 90,
+        "hex": "090a577b226b696e64223a2263686f7264222c226572726f72223a7b22636f6465223a22696e76616c6964222c22726561736f6e223a2261726773222c226d657373616765223a226279206d757374206265203e3d2031227d7d"
+      },
+      {
+        "name": "gone",
+        "kind": "gone",
+        "kind_byte_hex": "0x0a",
+        "byte_length": 70,
+        "hex": "0a01437b226b696e64223a2263686f7264222c226572726f72223a7b22636f6465223a22676f6e65222c226d657373616765223a226f626a6563742064656c65746564227d7d"
+      },
+      {
+        "name": "retry",
+        "kind": "retry",
+        "kind_byte_hex": "0x0b",
+        "byte_length": 3,
+        "hex": "0b0110"
+      },
+      {
+        "name": "loading",
+        "kind": "loading",
+        "kind_byte_hex": "0x0c",
+        "byte_length": 2,
+        "hex": "0c01"
+      },
+      {
+        "name": "ack_state_single_byte",
+        "kind": "ack",
+        "kind_byte_hex": "0x0d",
+        "byte_length": 1,
+        "hex": "0d"
+      },
+      {
+        "name": "ack_events_old_flag",
+        "kind": "ack",
+        "kind_byte_hex": "0x2d",
+        "byte_length": 2,
+        "hex": "2d05"
+      },
+      {
+        "name": "closed",
+        "kind": "closed",
+        "kind_byte_hex": "0x8e",
+        "byte_length": 2,
+        "hex": "8e07"
+      },
+      {
+        "name": "ping",
+        "kind": "ping",
+        "kind_byte_hex": "0x0f",
+        "byte_length": 1,
+        "hex": "0f"
+      },
+      {
+        "name": "pong",
+        "kind": "pong",
+        "kind_byte_hex": "0x10",
+        "byte_length": 1,
+        "hex": "10"
+      },
+      {
+        "name": "revoke",
+        "kind": "revoke",
+        "kind_byte_hex": "0x11",
+        "byte_length": 32,
+        "hex": "111e7b226b696e64223a227369676e5f696e222c226964223a2273695f31227d"
+      },
+      {
+        "name": "event",
+        "kind": "event",
+        "kind_byte_hex": "0x12",
+        "byte_length": 23,
+        "hex": "12010100c0a3f8f4ab34187b22636f756e74223a34337d"
+      },
+      {
+        "name": "principal",
+        "kind": "principal",
+        "kind_byte_hex": "0x94",
+        "byte_length": 34,
+        "hex": "94070201021c7b226b696e64223a22706572736f6e222c226964223a22705f32227d"
+      }
+    ]
+  }
+}

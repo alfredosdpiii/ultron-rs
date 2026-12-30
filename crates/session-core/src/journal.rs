@@ -1,12 +1,12 @@
-//! A lane run's harness operation journal in the format-4 session (crates/session-journal `run`): the run is admitted
+//! A lane run's harness operation journal in the format-4 session (storage_port `run`): the run is admitted
 //! with its prompt, each turn's stream is journaled as it arrives, assistant messages and tool results commit as
 //! entries, and the run finishes with its outcome. Print, JSON and RPC runs write the same records.
 
+use crate::storage_port::run::PortRun as Run;
+use crate::storage_port::{SessionStoragePort, StorageWriteOp};
 use agent::AgentEvent;
 use ai::{AssistantMessageEvent, Message};
 use serde_json::{Value, json};
-use session_journal::Session;
-use session_journal::run::Run;
 
 /// One run's journal writer. A failed write stops further writes and is reported when the run ends.
 pub struct RunJournal {
@@ -24,7 +24,7 @@ impl RunJournal {
     /// admission takes (`(entryId, message)`) before the prompt and leaving `inbox` in the lane's state (see
     /// [`Run::admit_with`]). `--no-session` runs pass no session and journal nothing.
     pub fn admit(
-        session: Option<&mut Session>,
+        session: Option<&dyn SessionStoragePort>,
         config: Value,
         prompt: Value,
         model: (u64, u64),
@@ -45,7 +45,7 @@ impl RunJournal {
     }
 
     /// Continue the journal of the open operation `operation_id` (a run the durable runtime resumes).
-    pub fn reopen(session: &Session, operation_id: &str, model: (u64, u64)) -> Result<Self, String> {
+    pub fn reopen(session: &dyn SessionStoragePort, operation_id: &str, model: (u64, u64)) -> Result<Self, String> {
         Ok(RunJournal {
             run: Some(Run::reopen(session, operation_id)?),
             model,
@@ -61,7 +61,7 @@ impl RunJournal {
             .and_then(Run::held_until)
     }
 
-    pub fn flush_held(&mut self, session: &mut Session) {
+    pub fn flush_held(&mut self, session: &dyn SessionStoragePort) {
         self.apply(session, Run::flush_held);
     }
 
@@ -75,7 +75,11 @@ impl RunJournal {
         self.run.as_ref()
     }
 
-    fn apply(&mut self, session: &mut Session, f: impl FnOnce(&mut Run, &mut Session) -> Result<(), String>) {
+    fn apply(
+        &mut self,
+        session: &dyn SessionStoragePort,
+        f: impl FnOnce(&mut Run, &dyn SessionStoragePort) -> Result<(), String>,
+    ) {
         if self.error.is_some() {
             return;
         }
@@ -86,7 +90,7 @@ impl RunJournal {
         }
     }
 
-    pub fn event(&mut self, session: &mut Session, event: &AgentEvent) {
+    pub fn event(&mut self, session: &dyn SessionStoragePort, event: &AgentEvent) {
         let (max_tokens, context_window) = self.model;
         match event {
             AgentEvent::TurnStart => self.apply(session, |run, s| run.begin_assistant(s, max_tokens, context_window)),
@@ -117,7 +121,7 @@ impl RunJournal {
         }
     }
 
-    fn commit_assistant_event(&mut self, session: &mut Session, message: &ai::AssistantMessage) {
+    fn commit_assistant_event(&mut self, session: &dyn SessionStoragePort, message: &ai::AssistantMessage) {
         if let Ok(value) = serde_json::to_value(message) {
             let count = !self.ledger_counts_turns;
             self.apply(session, |run, s| {
@@ -129,7 +133,7 @@ impl RunJournal {
         }
     }
 
-    fn commit_tool_result_event(&mut self, session: &mut Session, result: &ai::ToolResultMessage) {
+    fn commit_tool_result_event(&mut self, session: &dyn SessionStoragePort, result: &ai::ToolResultMessage) {
         if let Ok(value) = serde_json::to_value(result) {
             self.apply(session, |run, s| {
                 run.tool_finished(s, &result.tool_call_id, value.clone())
@@ -138,7 +142,12 @@ impl RunJournal {
     }
 
     /// Begin a generation with `before` (the queued messages it takes) in its `assistant.ready` transaction.
-    pub fn begin_with(&mut self, session: &mut Session, before: Vec<session_journal::Write>, trigger: Option<String>) {
+    pub fn begin_with(
+        &mut self,
+        session: &dyn SessionStoragePort,
+        before: Vec<StorageWriteOp>,
+        trigger: Option<String>,
+    ) {
         let (max_tokens, context_window) = self.model;
         self.apply(session, |run, s| {
             run.begin_assistant_with(s, max_tokens, context_window, before, trigger)
@@ -171,14 +180,14 @@ impl RunJournal {
     }
 
     /// Record a cancel request at `at` (milliseconds).
-    pub fn request_cancel(&mut self, session: &mut Session, at: i64) {
+    pub fn request_cancel(&mut self, session: &dyn SessionStoragePort, at: i64) {
         self.apply(session, |run, s| run.request_cancel(s, at));
     }
 
     /// End a cancelled run (status `aborted`): its terminal transaction, also after an earlier write failed (the
     /// run ended; its operation must not stay open). `Err`: the terminal transaction did not commit; it may be
     /// committed again.
-    pub fn finish_aborted(&self, session: &mut Session) -> Result<(), String> {
+    pub fn finish_aborted(&self, session: &dyn SessionStoragePort) -> Result<(), String> {
         match &self.run {
             Some(run) => run.finish_aborted(session),
             None => Ok(()),
@@ -187,7 +196,11 @@ impl RunJournal {
 
     /// End the run (`failure`: the error kind and message it ended with; an earlier write error ends it failed with
     /// that error). `Err`: the terminal transaction did not commit; it may be committed again.
-    pub fn finish(&self, session: Option<&mut Session>, failure: Option<(&str, &str)>) -> Result<(), String> {
+    pub fn finish(
+        &self,
+        session: Option<&dyn SessionStoragePort>,
+        failure: Option<(&str, &str)>,
+    ) -> Result<(), String> {
         let failure = match &self.error {
             Some(error) => Some(("journal_write_failed", error.as_str())),
             None => failure,
@@ -200,7 +213,7 @@ impl RunJournal {
 
     pub fn fail_configuration(
         self,
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         code: &str,
         message: &str,
         details: Value,
@@ -214,7 +227,7 @@ impl RunJournal {
         }
     }
 
-    pub fn compact_with_answer(&mut self, session: &Session, prepared: Value) {
+    pub fn compact_with_answer(&mut self, session: &dyn SessionStoragePort, prepared: Value) {
         if let Some(run) = self.run.as_mut() {
             run.compact_with_answer(session, prepared);
         }
@@ -222,7 +235,7 @@ impl RunJournal {
 
     pub fn begin_compaction(
         &mut self,
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         reason: &str,
         prepared: Value,
         resume_after: Option<Value>,
@@ -233,7 +246,11 @@ impl RunJournal {
     }
 
     /// The summary request: returns the compaction entry's id (none without a journal or after a write error).
-    pub fn compaction_request(&mut self, session: &mut Session, retry: &ai::retry::RetryPolicy) -> Option<String> {
+    pub fn compaction_request(
+        &mut self,
+        session: &dyn SessionStoragePort,
+        retry: &ai::retry::RetryPolicy,
+    ) -> Option<String> {
         let mut id = None;
         self.apply(session, |run, s| {
             id = Some(run.compaction_request(s, retry.journal_value())?);
@@ -249,7 +266,7 @@ impl RunJournal {
 
     pub fn compaction_retry_wait(
         &mut self,
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         usage: Option<&Value>,
         error: &str,
         not_before: i64,
@@ -257,22 +274,27 @@ impl RunJournal {
         self.apply(session, |run, s| run.compaction_retry_wait(s, usage, error, not_before));
     }
 
-    pub fn compaction_retry(&mut self, session: &mut Session) {
-        self.apply(session, session_journal::run::Run::compaction_retry);
+    pub fn compaction_retry(&mut self, session: &dyn SessionStoragePort) {
+        self.apply(session, Run::compaction_retry);
     }
 
-    pub fn compaction_usage(&mut self, session: &mut Session, usage: &Value) {
+    pub fn compaction_usage(&mut self, session: &dyn SessionStoragePort, usage: &Value) {
         self.apply(session, |run, s| run.compaction_usage(s, usage));
     }
 
-    pub fn complete_compaction(&mut self, session: &mut Session, id: &str, entry: serde_json::Map<String, Value>) {
+    pub fn complete_compaction(
+        &mut self,
+        session: &dyn SessionStoragePort,
+        id: &str,
+        entry: serde_json::Map<String, Value>,
+    ) {
         self.apply(session, |run, s| run.complete_compaction(s, id, entry));
     }
 
     /// See [`Run::complete_compaction_from_hook`]: the compaction entry's id (none after a write error).
     pub fn complete_compaction_from_hook(
         &mut self,
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         entry: serde_json::Map<String, Value>,
         usage: Option<Value>,
     ) -> Option<String> {
@@ -285,7 +307,7 @@ impl RunJournal {
     }
 
     /// See [`Run::decline_compaction`]; false also without a journal or after a write error.
-    pub fn decline_compaction(&mut self, session: &mut Session, placement: Vec<session_journal::Write>) -> bool {
+    pub fn decline_compaction(&mut self, session: &dyn SessionStoragePort, placement: Vec<StorageWriteOp>) -> bool {
         let mut resumed = false;
         self.apply(session, |run, s| {
             resumed = run.decline_compaction(s, placement)?;

@@ -1,48 +1,31 @@
 //! `experimental/pi-session-view.ts`: Pi's read-side views (tree, context messages, last assistant text, stats)
 //! over a format-4 session converted to Pi entries ([`super::pi_view`]), with the shapes and numbers Pi reports.
 
+use crate::storage_port::PiSessionView;
 use serde_json::{Map, Value, json};
-use session_file::SessionManager;
 
 fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
 /// The entries, without the header, in session order.
-pub fn entries(manager: &SessionManager) -> Vec<Value> {
-    manager.entries().into_iter().cloned().collect()
+pub fn entries(view: &PiSessionView) -> Vec<Value> {
+    view.entries()
 }
 
 /// Pi's `session.messages`: the model context at the leaf.
-pub fn messages(manager: &SessionManager) -> Vec<Value> {
-    manager.build_session_context().messages
+pub fn messages(view: &PiSessionView) -> Vec<Value> {
+    view.messages()
 }
 
 /// Pi's `getTree()`: `{entry, children, label?, labelTimestamp?}` nodes.
-pub fn tree(manager: &SessionManager) -> Value {
-    let tree = manager.tree();
-    fn node(tree: &session_file::SessionTree<'_>, index: usize) -> Value {
-        let n = &tree.nodes[index];
-        let mut out = Map::new();
-        out.insert("entry".into(), n.entry.clone());
-        out.insert(
-            "children".into(),
-            Value::Array(n.children.iter().map(|c| node(tree, *c)).collect()),
-        );
-        if let Some(label) = n.label {
-            out.insert("label".into(), label.clone());
-        }
-        if let Some(timestamp) = n.label_timestamp {
-            out.insert("labelTimestamp".into(), timestamp.clone());
-        }
-        Value::Object(out)
-    }
-    Value::Array(tree.roots.iter().map(|r| node(&tree, *r)).collect())
+pub fn tree(view: &PiSessionView) -> Value {
+    view.tree_json()
 }
 
 /// `getLastAssistantText()`: the newest assistant message that is not an empty abort, its text blocks joined.
-pub fn last_assistant_text(manager: &SessionManager) -> Option<String> {
-    let messages = messages(manager);
+pub fn last_assistant_text(view: &PiSessionView) -> Option<String> {
+    let messages = messages(view);
     let last = messages.iter().rev().find(|m| {
         str_of(m, "role") == Some("assistant")
             && !(str_of(m, "stopReason") == Some("aborted") && m["content"].as_array().is_none_or(Vec::is_empty))
@@ -57,9 +40,8 @@ pub fn last_assistant_text(manager: &SessionManager) -> Option<String> {
 }
 
 /// `get_fork_messages`: every user message entry (any branch) with its text, when it has text.
-pub fn fork_messages(manager: &SessionManager) -> Vec<Value> {
-    manager
-        .entries()
+pub fn fork_messages(view: &PiSessionView) -> Vec<Value> {
+    view.entries()
         .into_iter()
         .filter(|e| str_of(e, "type") == Some("message") && str_of(&e["message"], "role") == Some("user"))
         .filter_map(|e| {
@@ -134,14 +116,14 @@ impl MessageCounts {
 }
 
 /// `getSessionStats()`: totals over every entry, compacted and abandoned history included.
-pub fn stats(manager: &SessionManager, session_file: Option<&str>, session_id: &str, context_window: u64) -> Value {
+pub fn stats(view: &PiSessionView, backing_path: Option<&str>, session_id: &str, context_window: u64) -> Value {
     let mut counts = MessageCounts::default();
     let mut totals = Totals::default();
-    for entry in manager.entries() {
-        counts.observe_entry(entry, &mut totals);
+    for entry in view.entries() {
+        counts.observe_entry(&entry, &mut totals);
     }
     let mut out = Map::new();
-    if let Some(file) = session_file {
+    if let Some(file) = backing_path {
         out.insert("sessionFile".into(), file.into());
     }
     out.insert("sessionId".into(), session_id.into());
@@ -159,19 +141,19 @@ pub fn stats(manager: &SessionManager, session_file: Option<&str>, session_id: &
         }),
     );
     out.insert("cost".into(), jsrt::json::number(totals.cost));
-    if let Some(usage) = context_usage(manager, context_window) {
+    if let Some(usage) = context_usage(view, context_window) {
         out.insert("contextUsage".into(), usage);
     }
     Value::Object(out)
 }
 
 /// `getContextUsage()`: unknown (`null`) right after a compaction until a later response reports usage.
-fn context_usage(manager: &SessionManager, context_window: u64) -> Option<Value> {
+fn context_usage(view: &PiSessionView, context_window: u64) -> Option<Value> {
     if context_window == 0 {
         return None;
     }
-    let projection = manager.build_session_projection();
-    let branch: Vec<Value> = manager.branch_entries(None).into_iter().cloned().collect();
+    let projection = view.build_session_projection()?;
+    let branch = view.branch_entries();
     if let Some(compaction) = branch.iter().rposition(|e| str_of(e, "type") == Some("compaction")) {
         let projected_assistants: Vec<&Value> = projection
             .entries

@@ -1,0 +1,3 @@
+SessionStoragePort AppendMonotone=holds NoOrphanPending=holds IdempotentReplay=holds AdapterEquivalence=holds
+broken_orphan_pending AppendMonotone=holds NoOrphanPending=breaks IdempotentReplay=holds AdapterEquivalence=holds
+broken_non_monotone AppendMonotone=breaks NoOrphanPending=holds IdempotentReplay=breaks AdapterEquivalence=holds

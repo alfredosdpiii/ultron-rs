@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ultron.dev/schemas/roam/ports-envelope.schema.json",
+  "title": "Frozen Post-Gate Host Ports Envelope Schema",
+  "type": "object",
+  "$defs": {
+    "PluginManifest": {
+      "type": "object",
+      "required": [
+        "name",
+        "version",
+        "title",
+        "description",
+        "icon",
+        "requires",
+        "default"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "icon": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "enum": [
+            "on",
+            "off"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "earendil",
+            "installed",
+            "yours"
+          ]
+        }
+      }
+    },
+    "CapabilityDescriptor": {
+      "type": "object",
+      "required": [
+        "plugin",
+        "contract",
+        "version",
+        "fingerprint",
+        "kind",
+        "member"
+      ],
+      "properties": {
+        "plugin": {
+          "type": "string"
+        },
+        "contract": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "kind": {
+          "enum": [
+            "state",
+            "method",
+            "event",
+            "keyed",
+            "query",
+            "ordered",
+            "cached",
+            "tick",
+            "route",
+            "registry"
+          ]
+        },
+        "member": {
+          "type": "string"
+        },
+        "grant_tick": {
+          "type": "string"
+        }
+      }
+    },
+    "CompatibilityHistory": {
+      "type": "object",
+      "required": [
+        "contract",
+        "current_version",
+        "min_supported_version",
+        "versions"
+      ],
+      "properties": {
+        "contract": {
+          "type": "string"
+        },
+        "current_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "min_supported_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "versions": {
+          "type": "array"
+        }
+      }
+    },
+    "Sealed": {
+      "type": "object",
+      "required": [
+        "vault",
+        "fingerprint",
+        "nonce",
+        "ciphertext",
+        "tag"
+      ],
+      "properties": {
+        "vault": {
+          "type": "string"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "nonce": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ciphertext": {
+          "type": "string"
+        },
+        "tag": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

@@ -14,10 +14,10 @@
 
 mod external_root;
 
-use crate::durable_store::{SharedSession, lock as lock_session};
+use crate::storage_port::ns::MODULE;
+use crate::storage_port::{SharedSessionStorage, StorageWriteOp};
 use jsrt::sync;
 use serde_json::{Value, json};
-use session_journal::Write;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -101,23 +101,24 @@ pub trait StatsStore: Send + Sync {
 }
 
 /// The session value `ultron.module/stats` of a session journal (`createSessionModuleStore(session, "stats")`).
-pub struct SessionStore(pub SharedSession);
+pub struct SessionStore(pub SharedSessionStorage);
 
 impl StatsStore for SessionStore {
     fn read(&self) -> Result<Option<Value>, String> {
-        Ok(lock_session(&self.0)
-            .value(session_journal::ns::MODULE, SESSION_STATS_MODULE)
-            .cloned())
+        self.0
+            .value(MODULE, SESSION_STATS_MODULE)
+            .map_err(|err| err.to_string())
     }
 
     fn write(&self, document: &Value) -> Result<(), String> {
-        lock_session(&self.0)
-            .commit(&[Write::set(
-                session_journal::ns::MODULE,
+        self.0
+            .commit(&[StorageWriteOp::set_value(
+                MODULE,
                 SESSION_STATS_MODULE,
                 document.clone(),
             )])
             .map(|_| ())
+            .map_err(|err| err.to_string())
     }
 }
 

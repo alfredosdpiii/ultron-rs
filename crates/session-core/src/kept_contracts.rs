@@ -19,7 +19,7 @@
 //!   value `ultron.kept-contracts` / `<child id>` (Rust-only), so they survive a restart with the child.
 
 use crate::compose::Stack;
-use crate::durable_store::lock as lock_session;
+use crate::storage_port::StorageWriteOp;
 use crate::subagents::DurableChildren;
 use delegation::git_baseline::GitBaseline;
 use delegation::spawn_contract::{CheckPlace, Enforcer, SPAWN_KEYS, SpawnContract, enforce_after};
@@ -28,7 +28,6 @@ use delegation::workspace::{WorkspaceSnapshot, diff_snapshots, snapshot_workspac
 use jsrt::sync;
 use kernel::Signal;
 use serde_json::{Map, Value, json};
-use session_journal::Write;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -72,15 +71,16 @@ impl KeptContracts {
     }
 
     fn kept(&self, id: &str) -> Option<Value> {
-        let session = self.children.session()?;
-        lock_session(&session).value(KEPT_CONTRACTS_NAMESPACE, id).cloned()
+        let storage = self.children.session()?;
+        storage.value(KEPT_CONTRACTS_NAMESPACE, id).ok().flatten()
     }
 
     fn keep(&self, id: &str, value: Value) -> Result<(), String> {
-        let session = self.children.session().ok_or("The session is not open")?;
-        lock_session(&session)
-            .commit(&[Write::set(KEPT_CONTRACTS_NAMESPACE, id, value)])
+        let storage = self.children.session().ok_or("The session is not open")?;
+        storage
+            .commit(&[StorageWriteOp::set_value(KEPT_CONTRACTS_NAMESPACE, id, value)])
             .map(drop)
+            .map_err(|err| err.to_string())
     }
 
     /// A persistent spawn: one naming a contract is checked, its brief led by the role and checks, and its contract

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ultron.dev/schemas/roam/v1-inventory.schema.json",
+  "title": "Roam v1 SDK Export Inventory Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "oracle_commit",
+    "package_names",
+    "summary",
+    "subpaths",
+    "plugin_contract_subpaths"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "oracle_commit": {
+      "type": "string",
+      "minLength": 8
+    },
+    "package_names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "subpaths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "subpath",
+          "upstream_source",
+          "frozen_count",
+          "deferred_count",
+          "exports"
+        ],
+        "properties": {
+          "subpath": {
+            "type": "string"
+          },
+          "exports": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "kind",
+                "status"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "value",
+                    "type"
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "frozen",
+                    "deferred"
+                  ]
+                },
+                "target_pr": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

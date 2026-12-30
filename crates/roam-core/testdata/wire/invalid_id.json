@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "tag": "server_declaration",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "ids": {
+    "plugin_id": "mcp.evil",
+    "workspace_id": "../escape"
+  },
+  "payload": {
+    "status": {
+      "kind": "running"
+    }
+  }
+}

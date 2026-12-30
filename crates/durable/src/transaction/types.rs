@@ -124,6 +124,12 @@ pub(super) fn apply_submission_change(
             next.status = match current.kind {
                 SubmissionType::Input => SubmissionStatus::Placed,
                 SubmissionType::Write => SubmissionStatus::Done,
+                SubmissionType::Continue => {
+                    return Err(SessionError::Error(format!(
+                        "Continue submission {} cannot be placed with an entry",
+                        current.id.0
+                    )));
+                }
             };
             next.entry = Some(*entry);
         }

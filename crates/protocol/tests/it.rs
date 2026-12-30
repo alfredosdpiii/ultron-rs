@@ -15,3 +15,6 @@ mod reducer_fixture;
 
 #[path = "pbt_protocol.rs"]
 mod pbt_protocol;
+
+#[path = "roam_local.rs"]
+mod roam_local;

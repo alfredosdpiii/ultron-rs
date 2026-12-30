@@ -178,8 +178,8 @@ impl Core {
             Op::ShareContext => self.share_context_op(),
             Op::Stats => Ok(Some(view::stats(
                 &self.pi(),
-                Some(&self.session_file()),
-                lock_session(&self.session).id(),
+                Some(&self.backing_path()),
+                &self.session.session_id(),
                 self.model.context_window,
             ))),
             Op::ForkMessages => Ok(Some(Value::Array(view::fork_messages(&self.pi())))),
@@ -401,12 +401,12 @@ impl Core {
             entries.drain(..=index);
         }
         Ok(Some(
-            json!({"entries": entries, "leafId": pi.leaf_id().cloned().unwrap_or(Value::Null)}),
+            json!({"entries": entries, "leafId": pi.leaf_id().unwrap_or(Value::Null)}),
         ))
     }
 
     fn set_name_op(&mut self, name: &str) -> OpResult {
-        names::set_user_name(&mut lock_session(&self.session), Some(name))?;
+        names::set_user_name(self.session.as_ref(), Some(name))?;
         self.name_changed();
         self.session_info_changed();
         Ok(None)
@@ -424,30 +424,36 @@ impl Core {
 
     fn clone_source_op(&self) -> OpResult {
         self.idle()?;
-        let leaf = self.pi().leaf_id().cloned().filter(|l| !l.is_null());
+        let leaf = self.pi().leaf_id().filter(|l| !l.is_null());
         leaf.map(Some)
             .ok_or_else(|| "Cannot clone session: no current entry selected".to_string())
     }
 
     fn record_forked_op(&self, target: &str) -> OpResult {
-        let metadata = session_journal::catalog::read_metadata(Path::new(target))
-            .ok_or_else(|| format!("Not a session file: {target}"))?;
-        let mut session = self.repo.open(&metadata)?;
-        session.commit(&[Write::set(
-            SESSION_START.0,
-            SESSION_START.1,
-            json!({"previousSessionFile": self.session_file()}),
-        )])?;
+        let repo = self
+            .repo
+            .as_ref()
+            .ok_or_else(|| "Session repository is not available".to_string())?;
+        let target_storage = repo
+            .open(&SessionLocator::ByBackingPath(target.to_string()))
+            .map_err(|err| err.to_string())?;
+        target_storage
+            .commit(&[StorageWriteOp::set_value(
+                SESSION_START.0,
+                SESSION_START.1,
+                json!({"previousSessionFile": self.backing_path()}),
+            )])
+            .map_err(|err| err.to_string())?;
         Ok(None)
     }
 
     fn describe_op(&self) -> Value {
         json!({
-            "sessionId": lock_session(&self.session).id(),
-            "sessionFile": self.session_file(),
-            "name": lock_session(&self.session).name(),
+            "sessionId": self.session.session_id(),
+            "sessionFile": self.backing_path(),
+            "name": self.session.session_name().ok().flatten(),
             "messages": view::messages(&self.pi()),
-            "entries": lock_session(&self.session).branch_entries(MAIN_LANE).unwrap_or_default(),
+            "entries": self.session.branch_entries(MAIN_LANE).unwrap_or_default(),
             "model": serde_json::to_value(&self.model).unwrap_or(Value::Null),
             "thinkingLevel": self.thinking,
         })
@@ -468,15 +474,26 @@ impl Core {
     }
 
     fn list_sessions_op(&self) -> Value {
-        let listed = names::list_sessions(Path::new(self.repo.root()), &lock_session(&self.session).metadata().cwd);
+        let cwd = self.session.metadata().cwd;
+        let listed = self
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.list(Some(&cwd)).ok())
+            .unwrap_or_default();
         Value::Array(
             listed
                 .into_iter()
                 .map(|s| {
-                    json!({"path": s.metadata.path.display().to_string(), "id": s.metadata.id, "name": s.name,
-                        "modified": s.metadata.modified_at as i64, "messageCount": s.message_count,
-                        "firstMessage": s.first_message, "allMessagesText": s.all_messages_text,
-                        "cwd": s.metadata.cwd})
+                    json!({
+                        "path": s.metadata.backing_path.unwrap_or_default(),
+                        "id": s.metadata.id,
+                        "name": s.name,
+                        "modified": s.metadata.modified_at,
+                        "messageCount": s.message_count,
+                        "firstMessage": s.first_message.unwrap_or_default(),
+                        "allMessagesText": s.all_messages_text,
+                        "cwd": s.metadata.cwd,
+                    })
                 })
                 .collect(),
         )
@@ -533,9 +550,9 @@ impl Core {
         };
         state.insert("steeringMode".into(), mode(queues.steering_all).into());
         state.insert("followUpMode".into(), mode(queues.follow_up_all).into());
-        state.insert("sessionFile".into(), self.session_file().into());
-        state.insert("sessionId".into(), lock_session(&self.session).id().into());
-        if let Some(name) = lock_session(&self.session).name() {
+        state.insert("sessionFile".into(), self.backing_path().into());
+        state.insert("sessionId".into(), self.session.session_id().into());
+        if let Some(name) = self.session.session_name().ok().flatten() {
             state.insert("sessionName".into(), name.into());
         }
         state.insert("autoCompactionEnabled".into(), self.auto_compaction.into());

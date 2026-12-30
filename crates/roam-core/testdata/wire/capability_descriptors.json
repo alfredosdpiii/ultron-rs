@@ -1,0 +1,60 @@
+[
+  {
+    "plugin": "pi.html-widgets",
+    "contract": "pi.html-widgets.widget",
+    "version": 1,
+    "fingerprint": "0123456789abcdef",
+    "kind": "state",
+    "member": "state",
+    "grant_tick": "read",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "plugin": "pi.html-widgets",
+    "contract": "pi.html-widgets.widget",
+    "version": 1,
+    "fingerprint": "0123456789abcdef",
+    "kind": "method",
+    "member": "send",
+    "grant_tick": "use",
+    "schema": {
+      "args": {
+        "type": "string",
+        "maxLength": 65536
+      },
+      "result": {
+        "type": "boolean"
+      }
+    }
+  },
+  {
+    "plugin": "pi.environments",
+    "contract": "pi.environments.machine",
+    "version": 1,
+    "fingerprint": "fedcba9876543210",
+    "kind": "tick",
+    "member": "work",
+    "schema": {
+      "for": "agents",
+      "atLeast": "editor"
+    }
+  },
+  {
+    "plugin": "pi.secrets",
+    "contract": "pi.secrets.secrets",
+    "version": 1,
+    "fingerprint": "0011223344556677",
+    "kind": "method",
+    "member": "seal",
+    "schema": {
+      "max_value_bytes": 65536
+    }
+  }
+]

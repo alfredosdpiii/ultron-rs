@@ -32,9 +32,8 @@ pub fn open_journal(path: &Path) -> durable::MemoryStorage {
 
 /// How many durable commits the session file at `path` holds.
 pub fn durable_commits(path: &Path) -> usize {
-    stored_commits(&open_session(path))
-        .expect("durable records parse")
-        .len()
+    let adapter = session_core::storage_port::JournalSessionStorageAdapter::new(open_session(path));
+    stored_commits(&adapter).expect("durable records parse").len()
 }
 
 /// SIGKILL a process this test's child spawned and reported by pid in a file the test controls. Only a plain

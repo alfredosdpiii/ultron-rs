@@ -132,7 +132,8 @@ fn acknowledged(name: &str, backend: &str) -> Vec<u64> {
 /// The journal file holds exactly the acknowledged commits, by sequence, in order: no failed commit left a record.
 fn assert_journal_holds(name: &str, backend: &str, repo: &SessionRepo, metadata: &Metadata) {
     let session = open_session(repo, metadata);
-    let stored: Vec<u64> = stored_commits(&session_core::durable_store::lock(&session))
+    let adapter = session_core::storage_port::JournalSessionStorageAdapter::from_shared(session);
+    let stored: Vec<u64> = stored_commits(&adapter)
         .unwrap()
         .into_iter()
         .map(|(seq, _)| seq)

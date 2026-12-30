@@ -13,9 +13,13 @@
 //!   the upstream contract.
 
 mod diff;
+mod ordered;
+mod pending;
 mod tracker;
 
 pub use diff::diff_revisions;
+pub use ordered::{OrderDirection, OrderedSpec, compare_rows, same_key, sorted_splices};
+pub use pending::{MAX_PENDING_OPS, PendingOps, PendingTake};
 pub use tracker::{Draft, Prepared, Tracker, overlap};
 
 use serde_json::Value;
@@ -265,6 +269,10 @@ impl Op {
         }
     }
 
+    pub const fn is_replace(&self) -> bool {
+        matches!(self, Op::Replace(_))
+    }
+
     pub fn to_json(&self) -> Value {
         match self.path() {
             None => Value::Array(vec![Value::from(self.verb()), self.tail().remove(0)]),
@@ -312,6 +320,30 @@ impl Op {
             }
             Op::Move(_, permutation) => vec![Value::from(permutation.clone())],
         }
+    }
+}
+
+/// Whether a batch begins with a root replacement (`Op::Replace`).
+pub fn is_base(ops: &[Op]) -> bool {
+    ops.first().is_some_and(Op::is_replace)
+}
+
+/// Lift an op targeting a child value to an op at `prefix` inside a parent container (`Replace` becomes `Set`).
+pub fn op_at(prefix: &[Seg], op: &Op) -> Op {
+    let extend = |tail: &[Seg]| {
+        let mut full = Vec::with_capacity(prefix.len() + tail.len());
+        full.extend_from_slice(prefix);
+        full.extend_from_slice(tail);
+        full
+    };
+    match op {
+        Op::Replace(value) => Op::Set(prefix.to_vec(), value.clone()),
+        Op::Set(path, value) => Op::Set(extend(path), value.clone()),
+        Op::Delete(path) => Op::Delete(extend(path)),
+        Op::Append(path, text) => Op::Append(extend(path), text.clone()),
+        Op::Trim(path, count) => Op::Trim(extend(path), *count),
+        Op::Splice(path, index, remove, items) => Op::Splice(extend(path), *index, *remove, items.clone()),
+        Op::Move(path, permutation) => Op::Move(extend(path), permutation.clone()),
     }
 }
 
@@ -639,6 +671,11 @@ fn validate_wire_intern(op: &[Value]) -> Result<()> {
     } else {
         invalid("# shape")
     }
+}
+
+/// Validate an entire wire op batch.
+pub fn validate_wire_ops(wire: &[Value]) -> Result<()> {
+    wire.iter().try_for_each(validate_wire_op)
 }
 
 /// Validate a wire tuple: ids and short forms are legal here (upstream `assertValidWireOp`).

@@ -1,0 +1,27 @@
+[package]
+name = "ultron-roam-core"
+version.workspace = true
+description = "Validated branded IDs, Chord Link Wire v6 codec, and frozen host ports for Pi Roam"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "roam_core"
+
+[[bin]]
+name = "roam-wire-codec"
+path = "src/bin/roam-wire-codec.rs"
+
+[dependencies]
+base64 = "=0.23.1"
+flate2 = "=1.1.10"
+getrandom = "=0.4.3"
+ring = "=0.17.14"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["preserve_order"] }
+sha2 = "=0.10.9"
+zeroize = "=1.9.1"
+
+[lints]
+workspace = true

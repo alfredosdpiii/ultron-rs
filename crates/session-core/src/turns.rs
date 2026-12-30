@@ -576,7 +576,7 @@ impl TurnModels {
         signal: &Cancel,
     ) -> harness::scheduler::Result<AssistantMessage> {
         if let Some((trace, session)) = &self.trace {
-            trace.record(session, session_journal::run::MAIN_LANE, model, llm, &message);
+            trace.record(session, crate::storage_port::MAIN_LANE, model, llm, &message);
         }
         let user_abort = *sync::lock(&self.bridge.user_abort);
         if (!signal.is_cancelled() || user_abort)
@@ -741,11 +741,11 @@ impl TurnCells {
         *sync::lock(&self.progress) = Some(progress.clone());
         let context = self.stack.context.get().cloned();
         if let Some(context) = &context {
-            context.tool_start(session_journal::run::MAIN_LANE, &call.name, &call.call_id);
+            context.tool_start(crate::storage_port::MAIN_LANE, &call.name, &call.call_id);
         }
         let executed = run_tool(self.tool.as_ref(), call, &bridged.abort);
         if let Some(context) = &context {
-            context.tool_end(session_journal::run::MAIN_LANE, &call.call_id);
+            context.tool_end(crate::storage_port::MAIN_LANE, &call.call_id);
         }
         *sync::lock(&self.progress) = None;
         drop(bridged);

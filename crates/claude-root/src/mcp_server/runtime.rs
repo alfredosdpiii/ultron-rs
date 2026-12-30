@@ -400,7 +400,9 @@ pub(super) fn open_runtime(
     lane.stack.stats.set_root("external");
     lane.stack
         .stats
-        .attach(Arc::new(session_core::session_stats::SessionStore(session.clone())));
+        .attach(Arc::new(session_core::session_stats::SessionStore(
+            session_core::storage_port::IntoSharedSessionStorage::into_shared_storage(session.clone()),
+        )));
     let sink = Arc::new(crate::root_sink::RootSink::system());
     let durable = wire_durable_and_schedules(
         server,
@@ -614,7 +616,9 @@ fn claude_subagents(
                     }) as delegation::agents::LaneRunner
                 }),
             },
-            frames: Arc::new(session_core::frames::SessionTraceStore(session.clone())),
+            frames: Arc::new(session_core::frames::SessionTraceStore(
+                session_core::storage_port::IntoSharedSessionStorage::into_shared_storage(session.clone()),
+            )),
         }),
     })
 }

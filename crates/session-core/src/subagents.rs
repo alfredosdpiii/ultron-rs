@@ -8,8 +8,9 @@
 //! and `rlm.results()`, `rlm.collect` and `rlm.list_subagents()` read the same tasks.
 
 use crate::compose::{AgentStores, Stack, SubagentHost, child_setup};
-use crate::durable_store::{SharedSession, lock};
 use crate::services::SessionValues;
+use crate::storage_port::ns::{self, DEFINITIONS_ROOT, TASKS_ROOT};
+use crate::storage_port::{IntoSharedSessionStorage, MAIN_LANE, SharedSessionStorage, StorageWriteOp, context, ledger};
 use delegation::agents::{LaneReply, LaneRun, LaneRunner};
 use delegation::host::{ChildRun, ChildRunner, ChildWaiter, Reattached};
 use durable::{ConversationId, Cursor, ROOT_CONVERSATION_ID, TaskId, TaskQuery};
@@ -20,8 +21,6 @@ use jsrt::sync;
 use kernel::Signal;
 use kernel::store::DocumentStore;
 use serde_json::Value;
-use session_journal::Write;
-use session_journal::ns::{self, DEFINITIONS_ROOT, TASKS_ROOT};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -37,32 +36,37 @@ pub const NAMES_NAMESPACE: &str = "ultron.subagent-names";
 pub const CONTRACTS_NAMESPACE: &str = "ultron.subagent-contracts";
 
 /// The name subagent `task_id` was spawned with, if this session recorded it.
-pub fn subagent_name(session: &SharedSession, task_id: &str) -> Option<String> {
-    lock(session)
+pub fn subagent_name(storage: &SharedSessionStorage, task_id: &str) -> Option<String> {
+    storage
         .value(NAMES_NAMESPACE, task_id)
-        .and_then(Value::as_str)
-        .map(str::to_string)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_str().map(str::to_string))
 }
 
 /// A document kept as one session value (`createSessionTaskStore`, `createSessionDefinitionStore`) of a session no
 /// worker hands over (an `ultron claude` server's).
-pub fn value_store(session: &SharedSession, namespace: &str, key: &str) -> Box<dyn DocumentStore> {
+pub fn value_store(
+    session: &(impl IntoSharedSessionStorage + Clone),
+    namespace: &str,
+    key: &str,
+) -> Box<dyn DocumentStore> {
     Box::new(crate::services::SessionValues::shared(session.clone()).document(namespace, key))
 }
 
-/// The usage ledger's document (`session_journal::ledger`), which the operation journal also writes: each run counts
+/// The usage ledger's document (`storage_port::ledger`), which the operation journal also writes: each run counts
 /// its model turns there as it commits them. A ledger write keeps those counts: a root's `turns` are the stored
 /// ones when they are ahead of the ledger's. A stored root the ledger never saw is the journal's and stays; one it
 /// saw and dropped was folded into its history.
 pub struct SessionUsageStore {
-    session: SharedSession,
+    storage: SharedSessionStorage,
     seen: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl SessionUsageStore {
-    pub fn new(session: SharedSession) -> Self {
+    pub fn new(session: impl IntoSharedSessionStorage) -> Self {
         SessionUsageStore {
-            session,
+            storage: session.into_shared_storage(),
             seen: Default::default(),
         }
     }
@@ -75,16 +79,15 @@ impl SessionUsageStore {
 
 impl DocumentStore for SessionUsageStore {
     fn read(&self) -> Result<Option<Value>, String> {
-        let document = session_journal::ledger::read(&lock(&self.session));
+        let document = ledger::read(self.storage.as_ref());
         self.saw(document.as_ref());
         Ok(document)
     }
 
     fn write(&self, document: &Value) -> Result<(), String> {
-        let mut session = lock(&self.session);
         let mut merged = document.clone();
         let mut folded = std::collections::BTreeSet::new();
-        if let Some(stored) = session_journal::ledger::read(&session) {
+        if let Some(stored) = ledger::read(self.storage.as_ref()) {
             let seen = jsrt::sync::lock(&self.seen);
             let count = |root: &Value| root["turns"]["count"].as_f64().unwrap_or(0.0);
             for (id, root) in stored["roots"].as_object().into_iter().flatten() {
@@ -96,8 +99,8 @@ impl DocumentStore for SessionUsageStore {
                 }
             }
         }
-        let writes = session_journal::ledger::writes(&session, &merged, &folded);
-        session.commit(&writes)?;
+        let writes = ledger::writes(self.storage.as_ref(), &merged, &folded);
+        self.storage.commit(&writes).map_err(|err| err.to_string())?;
         self.saw(Some(&merged));
         Ok(())
     }
@@ -105,10 +108,11 @@ impl DocumentStore for SessionUsageStore {
 
 /// The subagent tasks the stored journal holds unfinished (read before the host reopens it, which records them
 /// interrupted).
-pub fn unfinished(session: &SharedSession) -> Vec<String> {
-    let session = lock(session);
-    session
+pub fn unfinished(storage: &SharedSessionStorage) -> Vec<String> {
+    storage
         .value(TASKS_ROOT.namespace, TASKS_ROOT.key)
+        .ok()
+        .flatten()
         .and_then(|document| document["tasks"].as_array().cloned())
         .unwrap_or_default()
         .iter()
@@ -152,13 +156,13 @@ impl DurableChildren {
 
     /// The children's records are values of `session`, which no worker hands over (an `ultron claude` server's,
     /// whose subagents are not these children).
-    pub fn attach_session(&self, session: &SharedSession) {
+    pub fn attach_session(&self, session: &(impl IntoSharedSessionStorage + Clone)) {
         let _ = self.values.set(crate::services::SessionValues::shared(session.clone()));
     }
 
     /// The subagent host of a session: its journal in the session's `values`, its children run durably.
     pub fn host(self: &Arc<Self>, values: SessionValues) -> SubagentHost {
-        let session = values.session().clone();
+        let session = values.storage().clone();
         let _ = self.values.set(values.clone());
         let children = self.clone();
         let lanes = self.clone();
@@ -189,12 +193,15 @@ impl DurableChildren {
         if let Some(values) = self.values.get()
             && !values.handed_over()
         {
-            let session = values.session();
-            let mut writes = vec![Write::set(NAMES_NAMESPACE, &run.task_id, run.name.clone().into())];
+            let mut writes = vec![StorageWriteOp::set_value(
+                NAMES_NAMESPACE,
+                &run.task_id,
+                run.name.clone().into(),
+            )];
             if let Some(contract) = run.host.contract_of(&run.task_id) {
-                writes.push(Write::set(CONTRACTS_NAMESPACE, &run.task_id, contract));
+                writes.push(StorageWriteOp::set_value(CONTRACTS_NAMESPACE, &run.task_id, contract));
             }
-            lock(session).commit(&writes)?;
+            values.storage().commit(&writes).map_err(|err| err.to_string())?;
         }
         let input = ChildInput {
             name: run.lane_name.clone(),
@@ -266,7 +273,7 @@ impl DurableChildren {
     /// conversation starts afresh every turn): `root:<transcript entry>`; another conversation's is in the runtime:
     /// `<conversation>:<entry>`.
     pub fn fork_point(&self, lane: &str) -> Result<Option<String>, String> {
-        if lane == session_journal::run::MAIN_LANE {
+        if lane == MAIN_LANE {
             return self.root_fork_point();
         }
         let chat = self.chat.get().cloned().ok_or("The durable runtime is not open")?;
@@ -296,7 +303,7 @@ impl DurableChildren {
             .iter()
             .map(|entry| {
                 let id = entry["id"].as_str().unwrap_or_default().to_string();
-                (id, session_journal::context::entry_context_messages(entry))
+                (id, context::entry_context_messages(entry))
             })
             .collect();
         let at = delegation::fork::fork_point(messages.iter().map(|(id, m)| (id.clone(), m.as_slice())));
@@ -312,10 +319,9 @@ impl DurableChildren {
 
     /// The root lane's context entries (from its newest compaction), as the next root request would build them.
     fn root_context(&self) -> Result<Vec<Value>, String> {
-        let session = self.values.get().ok_or("The session is not open")?.session();
-        let session = lock(session);
-        Ok(session_journal::context::build_context_entries(
-            &session.branch_entries(session_journal::run::MAIN_LANE)?,
+        let storage = self.values.get().ok_or("The session is not open")?.storage();
+        Ok(context::build_context_entries(
+            &storage.branch_entries(MAIN_LANE).map_err(|err| err.to_string())?,
         ))
     }
 
@@ -326,11 +332,8 @@ impl DurableChildren {
             .iter()
             .position(|e| e["id"] == entry)
             .ok_or("rlm.spawn fork=True: the fork point is no longer in the root's context")?;
-        let applied = session_journal::context::apply_context_edits(&entries[..=end]);
-        let messages: Vec<Value> = applied
-            .iter()
-            .flat_map(session_journal::context::entry_context_messages)
-            .collect();
+        let applied = context::apply_context_edits(&entries[..=end]);
+        let messages: Vec<Value> = applied.iter().flat_map(context::entry_context_messages).collect();
         Ok(crate::lane::to_llm(&messages)
             .into_iter()
             .filter(|message| !matches!(message, ai::Message::System(_)))
@@ -391,9 +394,9 @@ impl DurableChildren {
         .flatten()
     }
 
-    /// The session whose values these children's records are, once [`DurableChildren::host`] gave it.
-    pub fn session(&self) -> Option<SharedSession> {
-        self.values.get().map(|values| values.session().clone())
+    /// The session storage whose values these children's records are, once [`DurableChildren::host`] gave it.
+    pub fn session(&self) -> Option<SharedSessionStorage> {
+        self.values.get().map(|values| values.storage().clone())
     }
 
     /// The persistent child (`keep=True`, unfinished) whose cells run on `lane` (its name), as its REPL id.
@@ -502,7 +505,7 @@ impl DurableChildren {
         let (lanes, lane) = (stack.lanes.clone(), input.name);
         let contract = self
             .session()
-            .and_then(|session| lock(&session).value(CONTRACTS_NAMESPACE, id).cloned());
+            .and_then(|storage| storage.value(CONTRACTS_NAMESPACE, id).ok().flatten());
         Some(Reattached {
             waiter: Box::new(move |signal: Signal| {
                 let reply = wait_child(&chat, task, &signal);

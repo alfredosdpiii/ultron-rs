@@ -2,14 +2,14 @@
 //! a summary of it. Its first message says which session it continues and how to read it (`sessions.search` /
 //! `sessions.read` scoped to it); nothing of the old conversation is copied.
 
+use crate::storage_port::SessionMetadata;
 use serde_json::{Value, json};
-use session_journal::repo::Metadata;
 
 /// The custom message type of the note.
 pub const CONTINUATION: &str = "continuation";
 
 /// The note that opens a session continuing `old` (named `name`).
-pub fn message(old: &Metadata, name: Option<&str>, timestamp: i64) -> Value {
+pub fn message(old: &SessionMetadata, name: Option<&str>, timestamp: i64) -> Value {
     let id = &old.id;
     let named = name.map_or(String::new(), |name| format!(" (\"{name}\")"));
     let content = format!(
@@ -18,7 +18,7 @@ pub fn message(old: &Metadata, name: Option<&str>, timestamp: i64) -> Value {
          from it, look it up instead of guessing: `await sessions.search(\"regex\", sessions=[\"{id}\"])` (or \
          `terms=[...]`) finds its turns, each hit with a `span`; `await sessions.read(span, around=5)` reads one; \
          `await sessions.read(session=\"{id}\", limit=50)` reads it from the start.",
-        jsrt::date::iso_string(old.modified_at as i64)
+        jsrt::date::iso_string(old.modified_at)
     );
     json!({
         "role": "custom",

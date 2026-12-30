@@ -9,17 +9,16 @@
 //! the mode and its counters are the session value `ultron.module/persona`, so a restarted worker resumes them.
 
 use super::Core;
-use crate::durable_store::lock as lock_session;
+use crate::storage_port::StorageWriteOp;
+use crate::storage_port::ns::MODULE;
 use jsrt::sync;
 use resources::keep_going::{self, Limits, Next, RunEnd, STATE_KEY, SessionPersona, Toggle};
 use serde_json::{Value, json};
-use session_journal::Write;
-use session_journal::ns::MODULE;
 
 impl Core {
     /// The session's persona state as the session keeps it; the system prompt follows its toggle.
     pub(super) fn persona_load(&mut self) {
-        let saved = lock_session(&self.session).value(MODULE, STATE_KEY).cloned();
+        let saved = self.session.value(MODULE, STATE_KEY).ok().flatten();
         self.persona_session = SessionPersona::from_json(saved.as_ref());
         self.runtime.system.set_persona(self.persona_session.prompt_override());
     }
@@ -31,9 +30,11 @@ impl Core {
         let value = self.persona_session.to_json();
         let _ = match &self.runtime.services.values {
             Some(values) => values.set(MODULE, STATE_KEY, &value),
-            None => lock_session(&self.session)
-                .commit(&[Write::set(MODULE, STATE_KEY, value)])
-                .map(drop),
+            None => self
+                .session
+                .commit(&[StorageWriteOp::set_value(MODULE, STATE_KEY, value)])
+                .map(drop)
+                .map_err(|err| err.to_string()),
         };
     }
 

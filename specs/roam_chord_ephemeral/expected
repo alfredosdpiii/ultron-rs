@@ -1,0 +1,3 @@
+ChordEphemeral TeardownClearsCursors=holds TtlBounds=holds ZeroPhantomPersistence=holds NoHistoricalEventReplay=holds
+broken_no_teardown TeardownClearsCursors=breaks TtlBounds=holds ZeroPhantomPersistence=holds NoHistoricalEventReplay=holds
+broken_phantom_persist TeardownClearsCursors=holds TtlBounds=holds ZeroPhantomPersistence=breaks NoHistoricalEventReplay=holds

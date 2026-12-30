@@ -1,0 +1,66 @@
+{
+  "version": 6,
+  "tag": "chord_state",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "frame_length": 228,
+  "ids": {
+    "workspace_id": "0196f8d2-7a4b-7000-8000-000000000001",
+    "document_id": "doc-001",
+    "revision": 42,
+    "sequence": 7
+  },
+  "payload": {
+    "kind": "state",
+    "holds": [
+      {
+        "hold": 1,
+        "members": [
+          {
+            "member": 0,
+            "ops": [
+              [
+                "#",
+                0,
+                [
+                  "items"
+                ]
+              ],
+              [
+                "p",
+                0,
+                1,
+                0,
+                [
+                  "beta",
+                  "gamma"
+                ]
+              ],
+              [
+                "s",
+                [
+                  "meta",
+                  "title"
+                ],
+                "Updated Spec"
+              ],
+              [
+                "d",
+                [
+                  "obsolete"
+                ]
+              ]
+            ]
+          }
+        ],
+        "failed": [],
+        "retired": [],
+        "fresh": [
+          {
+            "member": 0,
+            "n": 1
+          }
+        ]
+      }
+    ]
+  }
+}

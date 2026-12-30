@@ -37,6 +37,7 @@ pub mod progress;
 pub mod prompt_schedule;
 pub mod schedule_tick;
 pub mod schedules;
+pub mod scoped_host;
 pub mod sessions;
 pub mod skills;
 pub mod store;
@@ -62,6 +63,10 @@ pub use memory::{MemoryApi, MemoryBackend, MemoryError, MemoryService, worker_ga
 pub use progress::ProgressModule;
 pub use schedule_tick::{ManualTickClock, ScheduleTicker, TickClock};
 pub use schedules::SchedulesModule;
+pub use scoped_host::{
+    CapabilityGate, OutputHandleEntry, OutputHandleRegistry, ScopeIdentity, ScopedCapability, ScopedHostHandler,
+    classify_callback, is_blocked_env_key, scrub_kernel_environment,
+};
 pub use sessions::SessionsModule;
 pub use skills::{PinnedSkill, SkillLoader, SkillSource, SkillsModule};
 pub use tasks::{RootOnly, TaskHost};

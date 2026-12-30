@@ -87,7 +87,7 @@ impl Stack {
         let router = Router {
             delegation,
             host: self.host_of(lane),
-            progress: (lane == session_journal::run::MAIN_LANE).then(|| self.cell_progress.clone()),
+            progress: (lane == crate::storage_port::MAIN_LANE).then(|| self.cell_progress.clone()),
             lane: lane.to_string(),
             config: self.config.clone(),
             swarm: self.swarm.get().cloned(),

@@ -1,7 +1,7 @@
 //! In-memory reference backend, a port of upstream `storage/memory.ts`.
 
 use crate::{
-    ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentContent,
+    BatchCommitResult, ConversationId, ConversationQuery, ConversationRecord, Cursor, DocumentAddress, DocumentContent,
     DocumentCopySource, DocumentCreate, DocumentId, DocumentPoint, DocumentQuery, DocumentRecord, DocumentScope,
     EntryId, EntryQuery, EntryRecord, MAX_SAFE_ID, Page, Result, ScanOrder, ScanStart, Seq, Storage, StorageWrite,
     StoredDocument, StoredEntry, SubmissionId, SubmissionQuery, SubmissionRecord, SubmissionStatus, TaskId, TaskQuery,
@@ -582,6 +582,37 @@ impl Storage for MemoryStorage {
             sink(&prepared)?;
         }
         Ok(self.apply_commit(prepared))
+    }
+
+    fn commit_batches(
+        &mut self,
+        batches: Vec<Vec<StorageWrite>>,
+        on_receipt: &mut dyn FnMut(usize, Seq),
+    ) -> Result<BatchCommitResult> {
+        self.assert_open()?;
+        let mut seqs = Vec::with_capacity(batches.len());
+        let mut refused = None;
+        for batch in batches {
+            let prepared = match self.prepare_commit(batch, None) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            };
+            if let Some(sink) = &mut self.sink {
+                sink(&prepared)?;
+            }
+            seqs.push(self.apply_commit(prepared));
+        }
+        let stored = seqs.len();
+        for (index, seq) in seqs.into_iter().enumerate() {
+            on_receipt(index, seq);
+        }
+        Ok(match refused {
+            None => BatchCommitResult::Stored { stored },
+            Some(error) => BatchCommitResult::Refused { stored, error },
+        })
     }
 
     fn mint_id(&mut self) -> Result<u64> {

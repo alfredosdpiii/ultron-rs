@@ -202,7 +202,7 @@ pub fn worth_recalling(text: &str) -> bool {
 /// (a compaction summarizes them away, so they may be shown again).
 pub fn shown(entries: &[Value]) -> Shown {
     let mut shown = Shown::default();
-    for details in session_journal::context::custom_details_since_compaction(entries, RECALLED_MEMORY) {
+    for details in crate::storage_port::context::custom_details_since_compaction(entries, RECALLED_MEMORY) {
         for id in details["ids"].as_array().into_iter().flatten() {
             if let Some(id) = id.as_str() {
                 shown.ids.insert(id.to_string());

@@ -1,0 +1,46 @@
+{
+  "recovery_keys": [
+    {
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "fingerprint": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+      "recovery_text": "000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFG"
+    },
+    {
+      "key_hex": "ffeeddccbbaa998877665544332211000123456789abcdef0123456789abcdef",
+      "fingerprint": "6d1132145e537fa33890962ae437ae802a40d3b827bf534de745127573cded60",
+      "recovery_text": "ZZQD-VK5V-NACR-GXV6-AN23-68GH-000J-6HB7-H6NW-VVR1-4D2P-F2DB-SQQG"
+    }
+  ],
+  "row_vectors": [
+    {
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "token": "sec_alpha01",
+      "thing": "thg_01",
+      "vault": "vlt_file01",
+      "plaintext_utf8": "canary-secret-value-pr21",
+      "nonce": "oaKjpKWmp6ipqqus",
+      "ciphertext": "RY7pDoYsExzrHcAVIO+6Eg7iTwIHN2a2",
+      "tag": "Kq+Un248FXHfuIVPHHkzzA=="
+    },
+    {
+      "key_hex": "ffeeddccbbaa998877665544332211000123456789abcdef0123456789abcdef",
+      "token": "sec_empty",
+      "thing": "thg_02",
+      "vault": "vlt_file02",
+      "plaintext_utf8": "",
+      "nonce": "ABEiM0RVZneImaq7",
+      "ciphertext": "",
+      "tag": "yZL3HhLqDdNJcBVkaYWXFw=="
+    }
+  ],
+  "sealed_vectors": [
+    {
+      "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "vault": "vlt_file01",
+      "plaintext_utf8": "sealed-payload-from-node",
+      "nonce": "oaKjpKWmp6ipqqus",
+      "ciphertext": "VYrmA5ExEx/vB94fNabhFRD4RwIZKjDi",
+      "tag": "jikEHyUvLF4w984dIFKDXQ=="
+    }
+  ]
+}

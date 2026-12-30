@@ -5,21 +5,26 @@
 //! the tip and records the result. A navigation without a summary is admitted at `navigation.ready_to_commit` and
 //! committed by its own terminal transaction (`commitNavigation`).
 
-use ai::retry::RetryPolicy;
-use serde_json::{Map, Value, json};
-use session_journal::ns::{
+use crate::storage_port::MAIN_LANE;
+use crate::storage_port::ns::{
     BRANCH_TIP, ENTRY_LABEL, LANE_CONFIG, LANE_STATE, OP_META, OP_PREPARATION, OP_RESULT, OP_STATE,
 };
-use session_journal::run::summary::{Scope, SummaryAttempt};
-use session_journal::run::{MAIN_LANE, OpAt, default_settings};
-use session_journal::{Session, Write};
+use crate::storage_port::run::summary::{PortSummaryAttempt as SummaryAttempt, SummaryScope as Scope};
+use crate::storage_port::run::{OpAt, default_settings};
+use crate::storage_port::{SessionStoragePort, StorageWriteOp};
+use ai::retry::RetryPolicy;
+use serde_json::{Map, Value, json};
 
-fn mint(session: &Session) -> String {
-    session_journal::lock_clock(&session.clock()).next_id()
+fn mint(storage: &dyn SessionStoragePort) -> String {
+    storage.next_id()
 }
 
-fn now(session: &Session) -> i64 {
-    session_journal::lock_clock(&session.clock()).now()
+fn now(storage: &dyn SessionStoragePort) -> i64 {
+    storage.now_ms()
+}
+
+fn commit_op(storage: &dyn SessionStoragePort, writes: &[StorageWriteOp]) -> Result<(), String> {
+    storage.commit(writes).map(|_| ()).map_err(|err| err.to_string())
 }
 
 /// A compaction's durable preparation (`ultron.op.preparation`): what it summarizes, keeps, and the settings it ran with.
@@ -75,9 +80,11 @@ impl CompactionOp {
     /// The fields every state starts with. The control is the stored one: a cancel request ([`request_cancel`],
     /// made on the actor while the summary runs off it) stays recorded in every later state, so a worker that dies
     /// after it is settled `aborted`.
-    fn scope(&self, session: &Session) -> Scope {
+    fn scope(&self, session: &dyn SessionStoragePort) -> Scope {
         let control = session
             .value(OP_STATE, &self.operation_id)
+            .ok()
+            .flatten()
             .map(|state| state["control"].clone())
             .filter(Value::is_object)
             .unwrap_or_else(|| json!({"status": "running"}));
@@ -92,7 +99,7 @@ impl CompactionOp {
         }
     }
 
-    fn state(&self, session: &Session, at: OpAt, extra: Vec<(&str, Value)>) -> Value {
+    fn state(&self, session: &dyn SessionStoragePort, at: OpAt, extra: Vec<(&str, Value)>) -> Value {
         self.scope(session).state(at, extra)
     }
 
@@ -107,14 +114,18 @@ impl CompactionOp {
     /// Admit the operation with its preparation (`retained_tail`: the kept messages): `summary.deciding`, where the
     /// `session_before_compact` hook decides before any request ([`CompactionOp::request`]).
     pub fn begin(
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         preparation: &compaction::CompactionPreparation,
         retained_tail: &[Value],
         custom_instructions: Option<&str>,
     ) -> Result<CompactionOp, String> {
         let operation_id = mint(session);
         let task_id = mint(session);
-        let lane = session.value(LANE_STATE, MAIN_LANE).cloned().unwrap_or(Value::Null);
+        let lane = session
+            .value(LANE_STATE, MAIN_LANE)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
         let mut task = json!({"taskId": task_id, "reason": "manual"});
         let mut intent = json!({"kind": "compaction"});
         if let Some(instructions) = custom_instructions {
@@ -127,7 +138,7 @@ impl CompactionOp {
             target: None,
             label: None,
             label_entry: None,
-            source_tip: session.branch_tip(MAIN_LANE).flatten(),
+            source_tip: session.branch_tip(MAIN_LANE).ok().flatten().flatten(),
             started_at: now(session),
             last_operation_id: lane["lastOperationId"].clone(),
             inbox: lane.get("inbox").cloned().unwrap_or_else(|| json!([])),
@@ -143,27 +154,39 @@ impl CompactionOp {
             "operationId": op.operation_id, "lane": MAIN_LANE, "sourceTipId": op.source_tip, "startedAt": op.started_at,
             "intent": intent,
         });
-        session.commit(&[
-            Write::set(OP_PREPARATION, &op.preparation_key(), prepared),
-            Write::set(OP_META, &op.operation_id, meta),
-            Write::set(
-                OP_STATE,
-                &op.operation_id,
-                op.state(session, OpAt::SummaryDeciding, vec![]),
-            ),
-            Write::set(LANE_STATE, MAIN_LANE, op.lane_state(true)),
-        ])?;
+        commit_op(
+            session,
+            &[
+                StorageWriteOp::set_value(OP_PREPARATION, op.preparation_key(), prepared),
+                StorageWriteOp::set_value(OP_META, &op.operation_id, meta),
+                StorageWriteOp::set_value(
+                    OP_STATE,
+                    &op.operation_id,
+                    op.state(session, OpAt::SummaryDeciding, vec![]),
+                ),
+                StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, op.lane_state(true)),
+            ],
+        )?;
         Ok(op)
     }
 
-    fn navigation(session: &Session, target: Option<&str>, label: Option<&str>, task: Value) -> CompactionOp {
-        let lane = session.value(LANE_STATE, MAIN_LANE).cloned().unwrap_or(Value::Null);
+    fn navigation(
+        session: &dyn SessionStoragePort,
+        target: Option<&str>,
+        label: Option<&str>,
+        task: Value,
+    ) -> CompactionOp {
+        let lane = session
+            .value(LANE_STATE, MAIN_LANE)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
         CompactionOp {
             kind: "navigation",
             target: target.map(str::to_string),
             label: label.map(str::to_string),
             label_entry: target.map(str::to_string),
-            source_tip: session.branch_tip(MAIN_LANE).flatten(),
+            source_tip: session.branch_tip(MAIN_LANE).ok().flatten().flatten(),
             started_at: now(session),
             last_operation_id: lane["lastOperationId"].clone(),
             inbox: lane.get("inbox").cloned().unwrap_or_else(|| json!([])),
@@ -208,7 +231,7 @@ impl CompactionOp {
     /// `prepareBranchEntries` reduces it): `summary.deciding` with a `commit_navigation` boundary, where the
     /// `session_before_tree` hook decides before any request.
     pub fn begin_navigation(
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         target: Option<&str>,
         preparation: &compaction::BranchPreparation,
         custom_instructions: Option<&str>,
@@ -224,23 +247,26 @@ impl CompactionOp {
             "fileOps": {"read": ops.read, "written": ops.written, "edited": ops.edited},
             "totalTokens": preparation.total_tokens,
         });
-        session.commit(&[
-            Write::set(OP_PREPARATION, &op.preparation_key(), prepared),
-            Write::set(OP_META, &op.operation_id, op.navigation_meta(true, custom_instructions)),
-            Write::set(
-                OP_STATE,
-                &op.operation_id,
-                op.state(session, OpAt::SummaryDeciding, vec![]),
-            ),
-            Write::set(LANE_STATE, MAIN_LANE, op.lane_state(true)),
-        ])?;
+        commit_op(
+            session,
+            &[
+                StorageWriteOp::set_value(OP_PREPARATION, op.preparation_key(), prepared),
+                StorageWriteOp::set_value(OP_META, &op.operation_id, op.navigation_meta(true, custom_instructions)),
+                StorageWriteOp::set_value(
+                    OP_STATE,
+                    &op.operation_id,
+                    op.state(session, OpAt::SummaryDeciding, vec![]),
+                ),
+                StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, op.lane_state(true)),
+            ],
+        )?;
         Ok(op)
     }
 
     /// Admit a navigation without a summary: `navigation.ready_to_commit` ([`CompactionOp::commit_navigation`]);
     /// its label goes on `label_entry` (default: the target).
     pub fn begin_direct_navigation(
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         target: Option<&str>,
         label: Option<&str>,
         label_entry: Option<&str>,
@@ -255,30 +281,33 @@ impl CompactionOp {
                 extra.push(("labelEntryId", json!(op.label_entry)));
             }
         }
-        session.commit(&[
-            Write::set(OP_META, &op.operation_id, op.navigation_meta(false, None)),
-            Write::set(
-                OP_STATE,
-                &op.operation_id,
-                op.state(session, OpAt::NavigationReadyToCommit, extra),
-            ),
-            Write::set(LANE_STATE, MAIN_LANE, op.lane_state(true)),
-        ])?;
+        commit_op(
+            session,
+            &[
+                StorageWriteOp::set_value(OP_META, &op.operation_id, op.navigation_meta(false, None)),
+                StorageWriteOp::set_value(
+                    OP_STATE,
+                    &op.operation_id,
+                    op.state(session, OpAt::NavigationReadyToCommit, extra),
+                ),
+                StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, op.lane_state(true)),
+            ],
+        )?;
         Ok(op)
     }
 
     /// Commit a navigation without a summary: the tip moves to the target (labelled) and the operation ends.
-    pub fn commit_navigation(self, session: &mut Session) -> Result<Option<String>, String> {
-        let mut writes = vec![Write::set(
+    pub fn commit_navigation(self, session: &dyn SessionStoragePort) -> Result<Option<String>, String> {
+        let mut writes = vec![StorageWriteOp::set_value(
             BRANCH_TIP,
             MAIN_LANE,
             self.target.clone().map_or(Value::Null, Value::from),
         )];
         if let (Some(entry), Some(label)) = (&self.label_entry, &self.label) {
-            writes.push(Write::set(ENTRY_LABEL, entry, label.clone().into()));
+            writes.push(StorageWriteOp::set_value(ENTRY_LABEL, entry, label.clone().into()));
         }
         writes.extend(self.terminal(session, "completed", self.target.as_deref(), None));
-        session.commit(&writes)?;
+        commit_op(session, &writes)?;
         Ok(self.target)
     }
 
@@ -287,15 +316,15 @@ impl CompactionOp {
     /// recorded as a usage row (a model summary's row was recorded with its response).
     pub fn complete_navigation(
         mut self,
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         mut entry: Map<String, Value>,
         hook_usage: Option<Value>,
     ) -> Result<String, String> {
         if self.result_entry_id.is_empty() {
             self.result_entry_id = mint(session);
         }
-        let mut writes: Vec<Write> = hook_usage
-            .map(|usage| Write::usage(&mint(session), usage, None))
+        let mut writes: Vec<StorageWriteOp> = hook_usage
+            .map(|usage| StorageWriteOp::usage_row(&mint(session), usage, None, false, None))
             .into_iter()
             .collect();
         let id = self.result_entry_id.clone();
@@ -308,31 +337,35 @@ impl CompactionOp {
         );
         fields.append(&mut entry);
         writes.extend([
-            Write::set(BRANCH_TIP, MAIN_LANE, target),
-            Write::entry(&id, self.target.as_deref(), fields),
-            Write::set(BRANCH_TIP, MAIN_LANE, id.clone().into()),
+            StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, target),
+            StorageWriteOp::entry(&id, self.target.as_deref(), fields),
+            StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, id.clone().into()),
         ]);
         if let Some(label) = &self.label {
-            writes.push(Write::set(ENTRY_LABEL, &id, label.clone().into()));
+            writes.push(StorageWriteOp::set_value(ENTRY_LABEL, &id, label.clone().into()));
         }
         writes.extend(self.terminal(session, "completed", Some(&id), None));
-        session.commit(&writes)?;
+        commit_op(session, &writes)?;
         Ok(id)
     }
 
     /// End the operation `declined` (a `session_before_tree` hook cancelled the navigation); the branch is
     /// unchanged.
-    pub fn decline(self, session: &mut Session) -> Result<(), String> {
+    pub fn decline(self, session: &dyn SessionStoragePort) -> Result<(), String> {
         let writes = self.terminal(session, "declined", self.source_tip.as_deref(), None);
-        session.commit(&writes).map(drop)
+        commit_op(session, &writes)
     }
 
     /// Prepare the summary request under `retry`: `summary.ready`, `summary.effect_pending`, and the request with
     /// its usage id.
-    pub fn request(&mut self, session: &mut Session, retry: RetryPolicy) -> Result<(), String> {
+    pub fn request(&mut self, session: &dyn SessionStoragePort, retry: RetryPolicy) -> Result<(), String> {
         self.result_entry_id = mint(session);
         self.retry = retry;
-        let configuration = session.value(LANE_CONFIG, MAIN_LANE).cloned().unwrap_or(Value::Null);
+        let configuration = session
+            .value(LANE_CONFIG, MAIN_LANE)
+            .ok()
+            .flatten()
+            .unwrap_or(Value::Null);
         let mut attempt = SummaryAttempt::new(&self.result_entry_id, configuration, retry.journal_value());
         let scope = self.scope(session);
         attempt.start(session, &scope)?;
@@ -354,7 +387,7 @@ impl CompactionOp {
     /// `summary.retry_wait` until `not_before` with the next attempt and the error.
     pub fn retry_wait(
         &mut self,
-        session: &mut Session,
+        session: &dyn SessionStoragePort,
         usage: Option<&Value>,
         error: &str,
         not_before: i64,
@@ -363,12 +396,12 @@ impl CompactionOp {
             return Ok(());
         };
         let writes = attempt.retry_wait(&self.scope(session), usage, error, not_before);
-        session.commit(&writes).map(drop)
+        commit_op(session, &writes)
     }
 
     /// The wait ended (`runStructuralRetryWait`): the next attempt's `summary.ready`, `summary.effect_pending` and
     /// request.
-    pub fn retry(&mut self, session: &mut Session) -> Result<(), String> {
+    pub fn retry(&mut self, session: &dyn SessionStoragePort) -> Result<(), String> {
         let scope = self.scope(session);
         match self.summary.as_mut() {
             Some(attempt) => attempt.retry(session, &scope),
@@ -377,7 +410,7 @@ impl CompactionOp {
     }
 
     /// The summary response arrived: its usage row, with the state that lists it.
-    pub fn record_usage(&self, session: &mut Session, usage: &Value) -> Result<(), String> {
+    pub fn record_usage(&self, session: &dyn SessionStoragePort, usage: &Value) -> Result<(), String> {
         let Some(attempt) = &self.summary else {
             return Ok(());
         };
@@ -385,10 +418,16 @@ impl CompactionOp {
         if writes.is_empty() {
             return Ok(());
         }
-        session.commit(&writes).map(drop)
+        commit_op(session, &writes)
     }
 
-    fn terminal(&self, session: &Session, status: &str, tip: Option<&str>, error: Option<&str>) -> Vec<Write> {
+    fn terminal(
+        &self,
+        session: &dyn SessionStoragePort,
+        status: &str,
+        tip: Option<&str>,
+        error: Option<&str>,
+    ) -> Vec<StorageWriteOp> {
         let mut result = json!({
             "operationId": self.operation_id, "kind": self.kind, "status": status, "fromTipId": self.source_tip,
             "tipId": tip, "startedAt": self.started_at, "endedAt": now(session),
@@ -402,65 +441,69 @@ impl CompactionOp {
             result["error"] = json!({"code": code, "message": message});
         }
         let mut writes = vec![
-            Write::delete(OP_META, &self.operation_id),
-            Write::delete(OP_STATE, &self.operation_id),
+            StorageWriteOp::delete_value(OP_META, &self.operation_id),
+            StorageWriteOp::delete_value(OP_STATE, &self.operation_id),
         ];
         if !self.task.is_null() {
-            writes.push(Write::delete(OP_PREPARATION, &self.preparation_key()));
+            writes.push(StorageWriteOp::delete_value(OP_PREPARATION, self.preparation_key()));
         }
         writes.extend([
-            Write::set(OP_RESULT, &self.operation_id, result),
-            Write::set(LANE_STATE, MAIN_LANE, self.lane_state(false)),
+            StorageWriteOp::set_value(OP_RESULT, &self.operation_id, result),
+            StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, self.lane_state(false)),
         ]);
         writes
     }
 
     /// Commit the compaction entry (`entry` without id and parent) as the new tip and end the operation.
-    pub fn complete(self, session: &mut Session, entry: Map<String, Value>) -> Result<String, String> {
+    pub fn complete(self, session: &dyn SessionStoragePort, entry: Map<String, Value>) -> Result<String, String> {
         let id = self.result_entry_id.clone();
         let mut writes = vec![
-            Write::entry(&id, self.source_tip.as_deref(), entry),
-            Write::set(BRANCH_TIP, MAIN_LANE, id.clone().into()),
+            StorageWriteOp::entry(&id, self.source_tip.as_deref(), entry),
+            StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, id.clone().into()),
         ];
         writes.extend(self.terminal(session, "completed", Some(&id), None));
-        session.commit(&writes)?;
+        commit_op(session, &writes)?;
         Ok(id)
     }
 
     /// End the operation as aborted (a cancel request, or a hook that cancelled it); the branch is unchanged.
-    pub fn abort(self, session: &mut Session) -> Result<(), String> {
+    pub fn abort(self, session: &dyn SessionStoragePort) -> Result<(), String> {
         let writes = self.terminal(session, "aborted", self.source_tip.as_deref(), None);
-        session.commit(&writes).map(drop)
+        commit_op(session, &writes)
     }
 
     /// End the operation as failed; the branch is unchanged.
-    pub fn fail(self, session: &mut Session, message: &str) -> Result<(), String> {
+    pub fn fail(self, session: &dyn SessionStoragePort, message: &str) -> Result<(), String> {
         let writes = self.terminal(session, "failed", self.source_tip.as_deref(), Some(message));
-        session.commit(&writes).map(drop)
+        commit_op(session, &writes)
     }
 }
 
 /// A cancel request for the lane's compaction or navigation operation in progress (`requestOperationAbort`): its state's control
 /// becomes `cancel_requested`, so a worker that dies before the terminal transaction is settled `aborted`.
-pub fn request_cancel(session: &mut Session, requested_at: i64) -> Result<(), String> {
+pub fn request_cancel(session: &dyn SessionStoragePort, requested_at: i64) -> Result<(), String> {
     let Some(operation) = session
         .value(LANE_STATE, MAIN_LANE)
+        .ok()
+        .flatten()
         .and_then(|lane| lane["currentOperationId"].as_str().map(str::to_string))
     else {
         return Ok(());
     };
     if session
         .value(OP_META, &operation)
+        .ok()
+        .flatten()
         .is_none_or(|meta| !matches!(meta["intent"]["kind"].as_str(), Some("compaction" | "navigation")))
     {
         return Ok(());
     }
-    let Some(mut state) = session.value(OP_STATE, &operation).cloned() else {
+    let Some(mut state) = session.value(OP_STATE, &operation).ok().flatten() else {
         return Ok(());
     };
     if state["control"]["status"] == "cancel_requested" {
         return Ok(());
     }
     state["control"] = json!({"status": "cancel_requested", "requestedAt": requested_at});
-    session.commit(&[Write::set(OP_STATE, &operation, state)]).map(drop)
+    commit_op(session, &[StorageWriteOp::set_value(OP_STATE, &operation, state)])
 }

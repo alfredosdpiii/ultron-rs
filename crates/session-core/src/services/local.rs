@@ -24,12 +24,12 @@ pub use project::{
     instruction_hook_with_memory, local_module, refinement_view, safe_project_refinements,
 };
 
+use crate::storage_port::ns::REFINEMENTS;
 use kernel_apis::artifacts::KeyedDocuments;
 use kernel_apis::store::read_versioned;
 use kernel_apis::util::{Clock, system_clock};
 use ledger::{Record, active, apply, lookup, replay_refinement_document};
 use serde_json::{Map, Value, json};
-use session_journal::ns::REFINEMENTS;
 use std::sync::{Arc, Mutex};
 
 const KINDS: [&str; 4] = ["observation", "instruction", "skill", "agent"];

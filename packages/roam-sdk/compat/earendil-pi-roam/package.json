@@ -1,0 +1,42 @@
+{
+  "name": "@earendil-works/pi-roam",
+  "version": "1.12.0-ultron-compat",
+  "private": true,
+  "type": "module",
+  "description": "Compatibility alias mapping @earendil-works/pi-roam/v1* to @ultron/roam/v1*",
+  "exports": {
+    "./v1": {
+      "types": "../../src/v1/index.ts",
+      "import": "../../src/v1/index.ts"
+    },
+    "./v1/server": {
+      "types": "../../src/v1/server.ts",
+      "import": "../../src/v1/server.ts"
+    },
+    "./v1/worker": {
+      "types": "../../src/v1/worker.ts",
+      "import": "../../src/v1/worker.ts"
+    },
+    "./v1/web": {
+      "types": "../../src/v1/web.ts",
+      "import": "../../src/v1/web.ts"
+    },
+    "./v1/web/kit": {
+      "types": "../../src/v1/web-kit.ts",
+      "import": "../../src/v1/web-kit.ts"
+    },
+    "./v1/testing": {
+      "types": "../../src/v1/testing.ts",
+      "import": "../../src/v1/testing.ts"
+    },
+    "./v1/testing/component": {
+      "types": "../../src/v1/testing-component.ts",
+      "import": "../../src/v1/testing-component.ts"
+    },
+    "./v1/testing/register": {
+      "types": "../../src/v1/testing-register.ts",
+      "import": "../../src/v1/testing-register.ts"
+    }
+  },
+  "dependencies": {}
+}

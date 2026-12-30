@@ -1077,8 +1077,10 @@ pub fn export_native_session_to_pi(session_path: &Path, output_path: &Path) -> R
         .into_iter()
         .find(|m| m.path == path)
         .ok_or_else(|| format!("Not a native session in its session directory: {}", path.display()))?;
-    let session = repo.open(&metadata)?;
-    let mut converted = native_session_as_pi(&session, true);
+    let mut session = repo.open(&metadata)?;
+    let mut converted = crate::storage_port::SessionStorageAccess::with_storage(&mut session, |storage| {
+        native_session_as_pi(storage, true)
+    });
     let state = session.state();
     let natives = state.entries();
     let native_ids: HashSet<&str> = natives.iter().map(id_of).collect();

@@ -15,9 +15,11 @@
 //! is opened for appending (several sessions may share one) with mode 0600; a failed write disables the trace
 //! without touching the request.
 
+use crate::storage_port::context::{
+    BRANCH_SUMMARY_PREFIX, COMPACTION_SUMMARY_PREFIX, CONTEXT_OMITTED_TOOL_RESULT_TEXT,
+};
 use ai::{AssistantMessage, Model, TranscriptContext};
 use serde_json::{Map, Value, json};
-use session_journal::context::{BRANCH_SUMMARY_PREFIX, COMPACTION_SUMMARY_PREFIX, CONTEXT_OMITTED_TOOL_RESULT_TEXT};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;

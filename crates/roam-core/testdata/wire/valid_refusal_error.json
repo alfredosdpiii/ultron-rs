@@ -1,0 +1,31 @@
+{
+  "version": 6,
+  "tag": "chord_refusal",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "ids": {
+    "principal_id": "person:0196f8d2-7a4b-7000-8000-000000000002",
+    "secret_id": "sec-api-key",
+    "invite_id": "0196f8d2-7a4b-7000-8000-000000000055",
+    "token_id": "tok-0196f8d2-7a4b-7000"
+  },
+  "payload": {
+    "kind": "failed",
+    "hold": 4,
+    "cause": {
+      "kind": "denied",
+      "error": {
+        "kind": "chord",
+        "error": {
+          "code": "denied",
+          "message": "caller lacks write tick on workspace"
+        }
+      }
+    },
+    "refusal": {
+      "kind": "check",
+      "code": "invalid",
+      "reason": "args",
+      "message": "column value out of range"
+    }
+  }
+}

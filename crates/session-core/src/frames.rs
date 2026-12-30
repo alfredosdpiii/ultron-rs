@@ -6,28 +6,28 @@
 //! cell on the task's lane.
 
 use crate::compose::Stack;
-use crate::durable_store::{SharedSession, lock};
+use crate::storage_port::ns::RLM_FRAMES;
+use crate::storage_port::{SharedSessionStorage, StorageWriteOp};
 use delegation::agents::{Agents, FrameRun, FrameRunner};
 use delegation::usage::{Measurement, Reservation, ReserveRequest, UsageLedger};
 use inference::{FrameExecution, FrameSession, FrameTasks, TraceStore};
 use kernel::Signal;
 use serde_json::{Value, json};
-use session_journal::Write;
-use session_journal::ns::RLM_FRAMES;
 use std::sync::{Arc, Weak};
 
 /// Frame traces as values of the session (`createSessionFrameStore`).
-pub struct SessionTraceStore(pub SharedSession);
+pub struct SessionTraceStore(pub SharedSessionStorage);
 
 impl TraceStore for SessionTraceStore {
     fn read(&self, key: &str) -> Option<Value> {
-        lock(&self.0).value(RLM_FRAMES, key).cloned()
+        self.0.value(RLM_FRAMES, key).ok().flatten()
     }
 
     fn write(&self, key: &str, document: &Value) -> Result<(), String> {
-        lock(&self.0)
-            .commit(&[Write::set(RLM_FRAMES, key, document.clone())])
+        self.0
+            .commit(&[StorageWriteOp::set_value(RLM_FRAMES, key, document.clone())])
             .map(drop)
+            .map_err(|err| err.to_string())
     }
 }
 

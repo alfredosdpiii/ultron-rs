@@ -1,0 +1,3 @@
+RoamElection AtMostOneReadyServer=holds LiveSocketProtected=holds MonotonicEpoch=holds ReplacingMatchesHolder=holds
+broken_two_ready AtMostOneReadyServer=breaks LiveSocketProtected=holds MonotonicEpoch=holds ReplacingMatchesHolder=holds
+broken_stale_unlink AtMostOneReadyServer=breaks LiveSocketProtected=breaks MonotonicEpoch=holds ReplacingMatchesHolder=holds

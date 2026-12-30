@@ -235,11 +235,7 @@ pub(super) enum RetryStep<'a> {
 
 impl CompactionOp {
     /// Journals `step` of this operation's summary attempts.
-    pub(super) fn journal_step(
-        &mut self,
-        session: &mut session_journal::Session,
-        step: RetryStep<'_>,
-    ) -> Result<(), String> {
+    pub(super) fn journal_step(&mut self, session: &dyn SessionStoragePort, step: RetryStep<'_>) -> Result<(), String> {
         match step {
             RetryStep::Wait {
                 usage,
@@ -272,7 +268,7 @@ impl Core {
             model: self.model.clone(),
             api_key: self.keys.request_key(&self.model.provider),
             thinking: self.thinking.clone(),
-            session_id: lock_session(&self.session).id().to_string(),
+            session_id: self.session.session_id(),
         }
     }
 
@@ -348,7 +344,7 @@ impl Core {
         {
             self.cancel_compaction();
             if self.run.is_none() {
-                let _ = compaction_op::request_cancel(&mut lock_session(&self.session), now_ms());
+                let _ = compaction_op::request_cancel(self.session.as_ref(), now_ms());
             }
         }
         if let Some(run) = self.run.as_mut()
@@ -356,7 +352,7 @@ impl Core {
         {
             run.signal.abort();
             run.cancelled = true;
-            run.journal.request_cancel(&mut lock_session(&self.session), now_ms());
+            run.journal.request_cancel(self.session.as_ref(), now_ms());
             self.abort_turn();
         }
     }
@@ -556,17 +552,17 @@ impl Core {
     fn compact_now(&mut self, custom_instructions: Option<&str>, signal: &AbortSignal) -> Result<String, String> {
         let prepared = self.prepare_compaction(compaction::CompactionSettings::default())?;
         let mut op = CompactionOp::begin(
-            &mut lock_session(&self.session),
+            self.session.as_ref(),
             &prepared.preparation,
             &prepared.retained_tail,
             custom_instructions,
         )?;
         if signal.aborted() {
-            op.abort(&mut lock_session(&self.session))?;
+            op.abort(self.session.as_ref())?;
             return Err(CANCELLED.into());
         }
         let retry = self.summary_retry();
-        op.request(&mut lock_session(&self.session), retry)?;
+        op.request(self.session.as_ref(), retry)?;
         let result = self.run_compaction_attempts(&mut op, &prepared.preparation, custom_instructions, retry, signal);
         self.finalize_compaction_op(op, result, prepared.retained_tail, signal)
     }
@@ -588,8 +584,7 @@ impl Core {
         let attempt: AttemptFn<compaction::CompactionResult> =
             Arc::new(move || summarizer.run(&preparation, instructions.as_deref(), &cancel));
         let ids = (op.operation_id().to_string(), op.task_id().to_string());
-        let mut journal =
-            |core: &mut Core, step: RetryStep<'_>| op.journal_step(&mut lock_session(&core.session), step);
+        let mut journal = |core: &mut Core, step: RetryStep<'_>| op.journal_step(core.session.as_ref(), step);
         self.summary_attempts(
             signal,
             retry,
@@ -613,18 +608,18 @@ impl Core {
         signal: &AbortSignal,
     ) -> Result<String, String> {
         if signal.aborted() {
-            op.abort(&mut lock_session(&self.session))?;
+            op.abort(self.session.as_ref())?;
             return Err(CANCELLED.into());
         }
         let result = match result {
             Ok(result) => result,
             Err(error) => {
-                op.fail(&mut lock_session(&self.session), &error)?;
+                op.fail(self.session.as_ref(), &error)?;
                 return Err(error);
             }
         };
         let usage = serde_json::to_value(&result.usage).map_err(|e| e.to_string())?;
-        op.record_usage(&mut lock_session(&self.session), &usage)?;
-        op.complete(&mut lock_session(&self.session), result.entry(retained_tail, usage))
+        op.record_usage(self.session.as_ref(), &usage)?;
+        op.complete(self.session.as_ref(), result.entry(retained_tail, usage))
     }
 }

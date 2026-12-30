@@ -1,0 +1,26 @@
+{
+  "name": "@ultron/roam-web",
+  "version": "1.0.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/unit.test.mjs test/fuzz.test.mjs test/transcript-unit.test.mjs test/transcript-fuzz.test.mjs test/layout-unit.test.mjs test/layout-fuzz.test.mjs test/subagents-unit.test.mjs test/xterm-unit.test.mjs test/xterm-fuzz.test.mjs test/first-run-unit.test.mjs test/first-run-fuzz.test.mjs test/drawing-unit.test.mjs test/drawing-fuzz.test.mjs test/markdown-unit.test.mjs test/markdown-fuzz.test.mjs test/host-bridge-unit.test.mjs test/host-bridge-fuzz.test.mjs test/diff-unit.test.mjs test/diff-fuzz.test.mjs test/widget-bridge-unit.test.mjs test/widget-bridge-fuzz.test.mjs test/i18n-unit.test.mjs test/i18n-fuzz.test.mjs",
+    "test:live": "node test/live-browser.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.10.0",
+    "marked": "15.0.7",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.1.2",
+    "@types/react-dom": "19.1.2",
+    "@vitejs/plugin-react": "4.4.1",
+    "typescript": "5.8.3",
+    "vite": "6.3.5"
+  }
+}

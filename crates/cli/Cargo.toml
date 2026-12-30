@@ -27,6 +27,7 @@ memorantado = { package = "ultron-memorantado", path = "../memorantado", version
 model-scope = { package = "ultron-model-scope", path = "../model-scope", version = "=1.0.2" }
 resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
 review = { package = "ultron-review", path = "../review", version = "=1.0.2" }
+roam-cli = { package = "ultron-roam-cli", path = "../roam-cli", version = "=1.0.2" }
 knowledge = { package = "ultron-knowledge", path = "../knowledge", version = "=1.0.2" }
 tokio = { version = "=1.53.2", features = ["rt", "time", "net"] }
 claude-root = { package = "ultron-claude-root", path = "../claude-root", version = "=1.0.2" }

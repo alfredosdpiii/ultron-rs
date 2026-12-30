@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ultron.dev/schemas/roam/chord-v6.schema.json",
+  "title": "Chord Link Wire v6 Frame and Structured Error Schema",
+  "type": "object",
+  "required": [
+    "message"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "origin": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "trace": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "pattern": "^[\\x21-\\x7e]{1,256}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^[\\x20-\\x7e]*$"
+      }
+    },
+    "message": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "hello",
+            "hold",
+            "release",
+            "call",
+            "abort",
+            "bound",
+            "state",
+            "failed",
+            "result",
+            "error",
+            "gone",
+            "retry",
+            "loading",
+            "ack",
+            "closed",
+            "ping",
+            "pong",
+            "revoke",
+            "event",
+            "follow",
+            "principal"
+          ]
+        },
+        "protocol": {
+          "const": 6
+        }
+      }
+    }
+  },
+  "$defs": {
+    "WirePart": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "codec"
+          ],
+          "properties": {
+            "codec": {
+              "const": "plain"
+            },
+            "text": {
+              "type": "string"
+            },
+            "base64": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "codec",
+            "base64"
+          ],
+          "properties": {
+            "codec": {
+              "const": "deflated"
+            },
+            "base64": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "ChordErrorCode": {
+      "enum": [
+        "invalid",
+        "contract_mismatch",
+        "forbidden",
+        "gone",
+        "not_ready",
+        "released",
+        "too_large",
+        "unavailable",
+        "aborted"
+      ]
+    },
+    "WireCodecError": {
+      "type": "object",
+      "required": [
+        "code",
+        "kind",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ChordErrorCode"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

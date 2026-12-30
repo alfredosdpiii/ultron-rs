@@ -10,6 +10,10 @@ autotests = false
 
 # The `ultron` composition root (crates/cli/src/main.rs) built from this package, so its tests can run the real binary
 # as a subprocess (`CARGO_BIN_EXE_ultron-acceptance`). Same source, same library code, same docs/runtime.py paths.
+[lib]
+name = "ultron_acceptance"
+path = "src/lib.rs"
+
 [[bin]]
 name = "ultron-acceptance"
 path = "../cli/src/main.rs"
@@ -21,6 +25,9 @@ mimalloc = { version = "=0.1.52", default-features = false }
 cli = { package = "ultron-agent", path = "../cli", version = "=1.0.2" }
 daemon = { package = "ultron-daemon", path = "../daemon", version = "=1.0.2" }
 signals = { package = "ultron-signals", path = "../signals", version = "=1.0.2" }
+regex = "=1.13.1"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 
 [dev-dependencies]
 jsrt = { package = "ultron-jsrt", path = "../jsrt" }
@@ -39,7 +46,6 @@ protocol = { package = "ultron-protocol", path = "../protocol" }
 session-core = { package = "ultron-session-core", path = "../session-core" }
 session-file = { package = "ultron-session-file", path = "../session-file" }
 session-journal = { package = "ultron-session-journal", path = "../session-journal" }
-serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["time"] }
 

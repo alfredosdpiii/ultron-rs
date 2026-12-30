@@ -1,0 +1,3 @@
+id_wire RejectBeforeEffect=holds NoBadIdEffect=holds NoUnknownTagEffect=holds DispatchMatchesEffects=holds
+broken_accept_bad_id RejectBeforeEffect=breaks NoBadIdEffect=breaks NoUnknownTagEffect=holds DispatchMatchesEffects=holds
+broken_accept_unknown_tag RejectBeforeEffect=breaks NoBadIdEffect=holds NoUnknownTagEffect=breaks DispatchMatchesEffects=holds

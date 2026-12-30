@@ -9,8 +9,8 @@
 //! run an entry joins the branch at once.
 
 use super::*;
+use crate::storage_port::context::EntryProjector;
 use kernel_apis::context_control::{CONTEXT_NOTE_CUSTOM_TYPE, ContextBranches, project_note};
-use session_journal::context::EntryProjector;
 
 /// Custom entries waiting for the running turn's next boundary: `{customType, data}` by entry id.
 pub const CONTEXT_PENDING: &str = "ultron.context.pending";
@@ -19,7 +19,7 @@ pub const CONTEXT_PENDING: &str = "ultron.context.pending";
 pub(super) const PROJECTORS: &[(&str, EntryProjector)] = &[(CONTEXT_NOTE_CUSTOM_TYPE, project_note)];
 
 pub(super) struct RootBranches {
-    session: SharedSession,
+    session: SharedSessionStorage,
     /// A run is in progress: appends wait for its next boundary. Held while an append or a placement commits, so
     /// an append never lands between the placed entries.
     running: Mutex<bool>,
@@ -35,30 +35,33 @@ fn root_only(lane: &str) -> Result<(), String> {
 
 /// The waiting entries as writes that place them on the branch after `tip` (and drop them from the waiting
 /// values), and the tip after them.
-pub(super) fn placement(session: &session_journal::Session, tip: Option<String>) -> (Vec<Write>, Option<String>) {
+pub(super) fn placement(
+    session: &dyn SessionStoragePort,
+    tip: Option<String>,
+) -> (Vec<StorageWriteOp>, Option<String>) {
     let mut writes = Vec::new();
     let mut tip = tip;
-    for waiting in session.state().scan_values(CONTEXT_PENDING, "") {
+    for waiting in session.scan_values(CONTEXT_PENDING, "").unwrap_or_default() {
         let value = &waiting.value;
         let custom_type = value["customType"].as_str().unwrap_or_default();
-        writes.push(Write::custom_entry(
+        writes.push(StorageWriteOp::custom_entry(
             &waiting.key,
             tip.as_deref(),
             custom_type,
             value.get("data").cloned(),
         ));
-        writes.push(Write::delete(CONTEXT_PENDING, &waiting.key));
+        writes.push(StorageWriteOp::delete_value(CONTEXT_PENDING, &waiting.key));
         tip = Some(waiting.key.clone());
     }
     (writes, tip)
 }
 
-pub(super) fn pending_count(session: &session_journal::Session) -> usize {
-    session.state().scan_values(CONTEXT_PENDING, "").len()
+pub(super) fn pending_count(session: &dyn SessionStoragePort) -> usize {
+    session.scan_values(CONTEXT_PENDING, "").unwrap_or_default().len()
 }
 
 impl RootBranches {
-    pub(super) fn new(session: SharedSession) -> Self {
+    pub(super) fn new(session: SharedSessionStorage) -> Self {
         RootBranches {
             session,
             running: Mutex::new(false),
@@ -76,45 +79,47 @@ impl RootBranches {
         if ended {
             *running = false;
         }
-        let mut session = lock_session(&self.session);
-        let tip = session.branch_tip(MAIN_LANE).flatten();
-        let (mut writes, placed) = placement(&session, tip.clone());
+        let tip = self.session.branch_tip(MAIN_LANE).ok().flatten().flatten();
+        let (mut writes, placed) = placement(self.session.as_ref(), tip.clone());
         if writes.is_empty() {
             return Ok(());
         }
         if let Some(placed) = placed.filter(|placed| Some(placed) != tip.as_ref()) {
-            writes.push(Write::set(BRANCH_TIP, MAIN_LANE, placed.into()));
+            writes.push(StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, placed.into()));
         }
-        session.commit(&writes).map(drop)
+        self.session.commit(&writes).map(drop).map_err(|err| err.to_string())
     }
 }
 
 impl ContextBranches for RootBranches {
     fn entries(&self, lane: &str) -> Result<Vec<Value>, String> {
         root_only(lane)?;
-        lock_session(&self.session).branch_entries(MAIN_LANE)
+        self.session.branch_entries(MAIN_LANE).map_err(|err| err.to_string())
     }
 
     fn append_custom(&self, lane: &str, custom_type: &str, data: &Value) -> Result<String, String> {
         root_only(lane)?;
         let running = sync::lock(&self.running);
-        let mut session = lock_session(&self.session);
-        let id = session_journal::lock_clock(&session.clock()).next_id();
+        let id = self.session.next_id();
         let waiting = json!({"customType": custom_type, "data": data});
         if *running {
-            session.commit(&[Write::set(CONTEXT_PENDING, &id, waiting)])?;
+            self.session
+                .commit(&[StorageWriteOp::set_value(CONTEXT_PENDING, &id, waiting)])
+                .map_err(|err| err.to_string())?;
         } else {
-            let tip = session.branch_tip(MAIN_LANE).flatten();
-            session.commit(&[
-                Write::custom_entry(&id, tip.as_deref(), custom_type, Some(data.clone())),
-                Write::set(BRANCH_TIP, MAIN_LANE, id.clone().into()),
-            ])?;
+            let tip = self.session.branch_tip(MAIN_LANE).ok().flatten().flatten();
+            self.session
+                .commit(&[
+                    StorageWriteOp::custom_entry(&id, tip.as_deref(), custom_type, Some(data.clone())),
+                    StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, id.clone().into()),
+                ])
+                .map_err(|err| err.to_string())?;
         }
         Ok(id)
     }
 
     fn tip_id(&self, lane: &str) -> Result<Option<String>, String> {
         root_only(lane)?;
-        Ok(lock_session(&self.session).branch_tip(MAIN_LANE).flatten())
+        Ok(self.session.branch_tip(MAIN_LANE).ok().flatten().flatten())
     }
 }

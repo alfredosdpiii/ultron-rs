@@ -103,6 +103,7 @@ fn type_name(kind: SubmissionType) -> &'static str {
     match kind {
         SubmissionType::Input => "input",
         SubmissionType::Write => "write",
+        SubmissionType::Continue => "continue",
     }
 }
 

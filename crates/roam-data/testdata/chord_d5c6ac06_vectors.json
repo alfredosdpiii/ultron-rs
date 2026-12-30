@@ -1,0 +1,928 @@
+{
+  "sourceCommit": "d5c6ac06",
+  "normalFormVersion": 2,
+  "hash64Hello": "6e750d184f9f2cab",
+  "fingerprints": [
+    {
+      "name": "notes",
+      "kind": "remote",
+      "version": 1,
+      "fingerprint": "f2d085a89b25c899",
+      "paramsNormal": [
+        [
+          "session",
+          {
+            "type": "string"
+          }
+        ]
+      ],
+      "ticks": [
+        {
+          "name": "export",
+          "gives": []
+        },
+        {
+          "name": "write",
+          "gives": [
+            "add"
+          ]
+        }
+      ],
+      "grants": [
+        "add",
+        "export",
+        "write"
+      ],
+      "stateSchemas": {
+        "notes": {
+          "normal": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "followed": false
+        }
+      },
+      "methodSchemas": {
+        "add": {
+          "args": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "type": "string"
+          }
+        }
+      },
+      "eventSchemas": {},
+      "orderedSchemas": {}
+    },
+    {
+      "name": "demo.local",
+      "kind": "local",
+      "version": 1,
+      "fingerprint": "a324d242aaab477b",
+      "paramsNormal": [
+        [
+          "id",
+          {
+            "type": "string"
+          }
+        ]
+      ],
+      "ticks": [],
+      "grants": [],
+      "stateSchemas": {
+        "doc": {
+          "normal": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "count",
+              "text"
+            ],
+            "type": "object"
+          },
+          "followed": false
+        },
+        "live": {
+          "normal": {
+            "type": "string"
+          },
+          "followed": true
+        }
+      },
+      "methodSchemas": {
+        "bump": {
+          "args": {
+            "additionalProperties": false,
+            "properties": {
+              "by": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "by"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      "eventSchemas": {},
+      "orderedSchemas": {}
+    },
+    {
+      "name": "demo.remote",
+      "kind": "remote",
+      "version": 1,
+      "fingerprint": "7c63eb23afc11e20",
+      "paramsNormal": [
+        [
+          "room",
+          {
+            "type": "string"
+          }
+        ]
+      ],
+      "ticks": [
+        {
+          "name": "read",
+          "gives": [
+            "doc",
+            "ping"
+          ]
+        },
+        {
+          "name": "write",
+          "gives": [
+            "setDoc"
+          ]
+        }
+      ],
+      "grants": [
+        "doc",
+        "ping",
+        "read",
+        "setDoc",
+        "write"
+      ],
+      "stateSchemas": {
+        "doc": {
+          "normal": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "count",
+              "text"
+            ],
+            "type": "object"
+          },
+          "followed": false
+        }
+      },
+      "methodSchemas": {
+        "setDoc": {
+          "args": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      "eventSchemas": {
+        "ping": {
+          "additionalProperties": false,
+          "properties": {
+            "seq": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "seq"
+          ],
+          "type": "object"
+        }
+      },
+      "orderedSchemas": {}
+    },
+    {
+      "name": "demo.ordered",
+      "kind": "local",
+      "version": 1,
+      "fingerprint": "040d7699cc4de81c",
+      "paramsNormal": [],
+      "ticks": [],
+      "grants": [],
+      "stateSchemas": {},
+      "methodSchemas": {},
+      "eventSchemas": {},
+      "orderedSchemas": {
+        "items": {
+          "item": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "rank": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "rank"
+            ],
+            "type": "object"
+          },
+          "key": [
+            "id"
+          ],
+          "order": [
+            "rank",
+            "id"
+          ],
+          "direction": "asc"
+        }
+      }
+    }
+  ],
+  "validateWire": [
+    {
+      "op": [
+        "r",
+        {
+          "a": 1
+        }
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "r"
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "r arity"
+    },
+    {
+      "op": [
+        "s",
+        [
+          "a",
+          0
+        ],
+        42
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "s",
+        0,
+        42
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "s",
+        42
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "s"
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "s arity"
+    },
+    {
+      "op": [
+        "s",
+        "not-a-path",
+        1
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "path is not an array"
+    },
+    {
+      "op": [
+        "s",
+        [
+          "__proto__",
+          "x"
+        ],
+        1
+      ],
+      "ok": false,
+      "errorName": "UnsafePathError",
+      "errorMessage": "unsafe path segment: __proto__"
+    },
+    {
+      "op": [
+        "s",
+        [
+          "constructor"
+        ],
+        1
+      ],
+      "ok": false,
+      "errorName": "UnsafePathError",
+      "errorMessage": "unsafe path segment: constructor"
+    },
+    {
+      "op": [
+        "s",
+        [
+          "prototype"
+        ],
+        1
+      ],
+      "ok": false,
+      "errorName": "UnsafePathError",
+      "errorMessage": "unsafe path segment: prototype"
+    },
+    {
+      "op": [
+        "s",
+        -1,
+        1
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "bad path id"
+    },
+    {
+      "op": [
+        "d",
+        [
+          "a"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "d",
+        2
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "d"
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "d",
+        [
+          "a"
+        ],
+        "extra"
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "d arity"
+    },
+    {
+      "op": [
+        "a",
+        [
+          "log"
+        ],
+        "line\n"
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "a",
+        0,
+        "more"
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "a",
+        "short"
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "a",
+        [
+          "log"
+        ],
+        123
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "a value"
+    },
+    {
+      "op": [
+        "t",
+        [
+          "log"
+        ],
+        4
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "t",
+        3
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "t",
+        [
+          "log"
+        ],
+        -1
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "t count"
+    },
+    {
+      "op": [
+        "p",
+        [],
+        0,
+        1,
+        [
+          {
+            "id": "1"
+          }
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "p",
+        0,
+        1,
+        [
+          {
+            "id": "2"
+          }
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "p",
+        [
+          "xs"
+        ],
+        0,
+        0,
+        "not-arr"
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "p items"
+    },
+    {
+      "op": [
+        "m",
+        [],
+        [
+          1,
+          0
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "m",
+        [
+          1,
+          0
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "m",
+        [],
+        [
+          0,
+          0
+        ]
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "m permutation is not a bijection"
+    },
+    {
+      "op": [
+        "#",
+        0,
+        [
+          "messages",
+          0,
+          "text"
+        ]
+      ],
+      "ok": true
+    },
+    {
+      "op": [
+        "#",
+        -1,
+        [
+          "a"
+        ]
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "# shape"
+    },
+    {
+      "op": [
+        "#",
+        0,
+        [
+          "__proto__"
+        ]
+      ],
+      "ok": false,
+      "errorName": "UnsafePathError",
+      "errorMessage": "unsafe path segment: __proto__"
+    },
+    {
+      "op": [
+        "z",
+        [
+          "a"
+        ]
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "unknown op verb: z"
+    },
+    {
+      "op": [
+        123
+      ],
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "unknown op verb: 123"
+    },
+    {
+      "op": "not-an-array",
+      "ok": false,
+      "errorName": "TypeError",
+      "errorMessage": "op is not a tuple"
+    }
+  ],
+  "orderedCases": [
+    {
+      "name": "asc_insert_update_delete",
+      "key": [
+        "id"
+      ],
+      "order": [
+        "rank"
+      ],
+      "direction": "asc",
+      "before": [
+        {
+          "id": "a",
+          "rank": 1,
+          "label": "one"
+        },
+        {
+          "id": "b",
+          "rank": 2,
+          "label": "two"
+        },
+        {
+          "id": "c",
+          "rank": 3,
+          "label": "three"
+        }
+      ],
+      "after": [
+        {
+          "id": "a",
+          "rank": 1,
+          "label": "one"
+        },
+        {
+          "id": "b",
+          "rank": 2,
+          "label": "TWO!"
+        },
+        {
+          "id": "d",
+          "rank": 4,
+          "label": "four"
+        }
+      ],
+      "expectedOps": [
+        [
+          "p",
+          [],
+          1,
+          2,
+          [
+            {
+              "id": "b",
+              "rank": 2,
+              "label": "TWO!"
+            },
+            {
+              "id": "d",
+              "rank": 4,
+              "label": "four"
+            }
+          ]
+        ]
+      ],
+      "expectedReplayed": [
+        {
+          "id": "a",
+          "rank": 1,
+          "label": "one"
+        },
+        {
+          "id": "b",
+          "rank": 2,
+          "label": "TWO!"
+        },
+        {
+          "id": "d",
+          "rank": 4,
+          "label": "four"
+        }
+      ]
+    },
+    {
+      "name": "desc_reorder_and_insert",
+      "key": [
+        "id"
+      ],
+      "order": [
+        "rank"
+      ],
+      "direction": "desc",
+      "before": [
+        {
+          "id": "c",
+          "rank": 30,
+          "label": "high"
+        },
+        {
+          "id": "a",
+          "rank": 10,
+          "label": "low"
+        }
+      ],
+      "after": [
+        {
+          "id": "d",
+          "rank": 40,
+          "label": "top"
+        },
+        {
+          "id": "c",
+          "rank": 30,
+          "label": "high"
+        },
+        {
+          "id": "b",
+          "rank": 20,
+          "label": "mid"
+        },
+        {
+          "id": "a",
+          "rank": 10,
+          "label": "low-edit"
+        }
+      ],
+      "expectedOps": [
+        [
+          "p",
+          [],
+          0,
+          0,
+          [
+            {
+              "id": "d",
+              "rank": 40,
+              "label": "top"
+            }
+          ]
+        ],
+        [
+          "p",
+          [],
+          2,
+          1,
+          [
+            {
+              "id": "b",
+              "rank": 20,
+              "label": "mid"
+            },
+            {
+              "id": "a",
+              "rank": 10,
+              "label": "low-edit"
+            }
+          ]
+        ]
+      ],
+      "expectedReplayed": [
+        {
+          "id": "d",
+          "rank": 40,
+          "label": "top"
+        },
+        {
+          "id": "c",
+          "rank": 30,
+          "label": "high"
+        },
+        {
+          "id": "b",
+          "rank": 20,
+          "label": "mid"
+        },
+        {
+          "id": "a",
+          "rank": 10,
+          "label": "low-edit"
+        }
+      ]
+    },
+    {
+      "name": "identical_emits_empty",
+      "key": [
+        "id"
+      ],
+      "order": [
+        "rank"
+      ],
+      "direction": "asc",
+      "before": [
+        {
+          "id": "x",
+          "rank": 5,
+          "label": "same"
+        }
+      ],
+      "after": [
+        {
+          "id": "x",
+          "rank": 5,
+          "label": "same"
+        }
+      ],
+      "expectedOps": [],
+      "expectedReplayed": [
+        {
+          "id": "x",
+          "rank": 5,
+          "label": "same"
+        }
+      ]
+    },
+    {
+      "name": "clear_all",
+      "key": [
+        "id"
+      ],
+      "order": [
+        "rank"
+      ],
+      "direction": "asc",
+      "before": [
+        {
+          "id": "x",
+          "rank": 1,
+          "label": "1"
+        },
+        {
+          "id": "y",
+          "rank": 2,
+          "label": "2"
+        }
+      ],
+      "after": [],
+      "expectedOps": [
+        [
+          "p",
+          [],
+          0,
+          2,
+          []
+        ]
+      ],
+      "expectedReplayed": []
+    }
+  ],
+  "pending": {
+    "fold": {
+      "kind": "ops",
+      "ops": [
+        [
+          "a",
+          [
+            "log"
+          ],
+          "hello world"
+        ],
+        [
+          "s",
+          [
+            "count"
+          ],
+          2
+        ]
+      ]
+    },
+    "setAppend": {
+      "kind": "ops",
+      "ops": [
+        [
+          "s",
+          [
+            "title"
+          ],
+          "hi!"
+        ]
+      ]
+    },
+    "overflow": {
+      "kind": "replace"
+    }
+  },
+  "compression": {
+    "plainText": "{\"payload\":\"chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-chord-reactive-delta-\",\"rev\":7}",
+    "plainLen": 25222,
+    "deflatedBase64": "q1YqSKzMyU9MUbJSSs7IL0rRLUpNTC7JLEvVTUnNKUnUHRUcDZDRxDCaEUZLhtFScbRGGK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8PR2nC0NhytDUdrw9HacLQ2HK0NR2vD0dpwtDYcrQ1Ha8NBWxsq6SgVpZYpWZnXAgA=",
+    "deflatedLen": 314
+  }
+}

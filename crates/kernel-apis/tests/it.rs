@@ -40,6 +40,8 @@ mod progress;
 mod prompt_schedule;
 #[path = "schedules.rs"]
 mod schedules;
+#[path = "scoped_host.rs"]
+mod scoped_host;
 #[path = "sessions.rs"]
 mod sessions;
 #[path = "skills_invoke.rs"]

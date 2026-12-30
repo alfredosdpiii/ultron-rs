@@ -17,13 +17,12 @@
 //! when the setting names checks.
 
 use super::{Core, Input, MAIN_LANE};
-use crate::durable_store::lock as lock_session;
+use crate::storage_port::StorageWriteOp;
+use crate::storage_port::ns::MODULE;
 use delegation::spawn_contract::{CheckPlace, Hop, HostCheck, SpawnContract};
 use jsrt::sync;
 use kernel::Signal;
 use serde_json::{Map, Value, json};
-use session_journal::Write;
-use session_journal::ns::MODULE;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -151,7 +150,7 @@ pub fn checks_text(failed: &[String]) -> String {
 impl Core {
     /// Load persisted turn-guard state (`leftSeen`) from the session journal.
     pub(super) fn turn_guard_load(&mut self) {
-        let saved = lock_session(&self.session).value(MODULE, STATE_KEY).cloned();
+        let saved = self.session.value(MODULE, STATE_KEY).ok().flatten();
         let ids = saved
             .as_ref()
             .and_then(|value| value.get("leftSeen"))
@@ -166,9 +165,11 @@ impl Core {
         let value = json!({ "leftSeen": ids });
         let _ = match &self.runtime.services.values {
             Some(values) => values.set(MODULE, STATE_KEY, &value),
-            None => lock_session(&self.session)
-                .commit(&[Write::set(MODULE, STATE_KEY, value)])
-                .map(drop),
+            None => self
+                .session
+                .commit(&[StorageWriteOp::set_value(MODULE, STATE_KEY, value)])
+                .map(drop)
+                .map_err(|err| err.to_string()),
         };
     }
 

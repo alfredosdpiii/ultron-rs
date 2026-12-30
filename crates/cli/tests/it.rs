@@ -296,3 +296,6 @@ mod watch;
 
 #[path = "pbt_cli.rs"]
 mod pbt_cli;
+
+#[path = "roam_cli.rs"]
+mod roam_cli;

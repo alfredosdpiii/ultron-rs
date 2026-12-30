@@ -631,7 +631,7 @@ pub struct Stack {
 impl Stack {
     /// `judge.decide` records its calls as usage rows of `session`: for a composer whose modules keep no session
     /// values (an `ultron claude` server); a native session's go to its values already.
-    pub fn record_judge_rows_in(&self, session: crate::durable_store::SharedSession) {
+    pub fn record_judge_rows_in(&self, session: impl crate::storage_port::IntoSharedSessionStorage) {
         let _ = self.judge_rows.set(crate::services::SessionValues::shared(session));
     }
 

@@ -1,0 +1,3 @@
+Config PolicyDominance=holds TrustedDeviceOnly=holds MonotoneAck=holds
+broken_policy_bypass PolicyDominance=breaks TrustedDeviceOnly=holds MonotoneAck=holds
+broken_stale_ack PolicyDominance=holds TrustedDeviceOnly=holds MonotoneAck=breaks

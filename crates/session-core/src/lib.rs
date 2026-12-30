@@ -70,6 +70,7 @@ mod session_tools;
 pub mod session_web;
 pub mod situational_skills;
 pub mod startup_trace;
+pub mod storage_port;
 pub mod stored_auth;
 pub mod subagents;
 pub mod swarm_ops;

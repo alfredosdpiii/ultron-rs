@@ -231,3 +231,7 @@ mod worktree_shell;
 
 #[path = "pbt_session_core.rs"]
 mod pbt_session_core;
+#[path = "storage_port_conformance.rs"]
+mod storage_port_conformance;
+#[path = "storage_port_memory_replay.rs"]
+mod storage_port_memory_replay;

@@ -443,10 +443,12 @@ fn read_only(path: &std::path::Path, read_only: bool) {
 fn session_core_recovery_a_run_whose_journal_write_failed_still_ends_once() {
     use session_core::journal::RunJournal;
     let dir = tempfile::tempdir().unwrap();
-    let mut session = repo(dir.path()).create("/w", None, None).unwrap();
+    let session = repo(dir.path()).create("/w", None, None).unwrap();
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(session));
+    let adapter = session_core::storage_port::JournalSessionStorageAdapter::from_shared(shared.clone());
     let config = run::lane_config("anthropic", "claude-sonnet-4-5", "medium", &["rlm"]);
     let mut journal = RunJournal::admit(
-        Some(&mut session),
+        Some(&adapter),
         config,
         user("q"),
         (1000, 200_000),
@@ -456,17 +458,17 @@ fn session_core_recovery_a_run_whose_journal_write_failed_still_ends_once() {
     )
     .unwrap();
     let operation = journal.run().unwrap().operation_id().to_string();
-    let path = session.metadata().path.clone();
+    let path = shared.lock().unwrap().metadata().path.clone();
     // The disk refuses a write: the journal stops writing.
     read_only(&path, true);
-    journal.event(&mut session, &agent::AgentEvent::TurnStart);
+    journal.event(&adapter, &agent::AgentEvent::TurnStart);
     assert!(journal.error().is_some());
     // The terminal transaction fails too; the operation stays open and the end can be tried again.
-    assert!(journal.finish(Some(&mut session), None).is_err());
-    assert!(session.value(OP_META, &operation).is_some());
+    assert!(journal.finish(Some(&adapter), None).is_err());
+    assert!(shared.lock().unwrap().value(OP_META, &operation).is_some());
     read_only(&path, false);
-    journal.finish(Some(&mut session), None).unwrap();
-    let session = reopened(dir.path(), &session);
+    journal.finish(Some(&adapter), None).unwrap();
+    let session = reopened(dir.path(), &shared.lock().unwrap());
     let result = session.value(OP_RESULT, &operation).unwrap();
     assert_eq!(result["status"], "failed");
     assert_eq!(result["error"]["code"], "journal_write_failed");

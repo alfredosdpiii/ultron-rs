@@ -83,6 +83,34 @@ pub(crate) fn request<T>(message: impl Into<String>) -> Result<T> {
 pub trait Storage {
     /// Atomically persist one batch and return its sequence; later reads observe it.
     fn commit(&mut self, writes: Vec<StorageWrite>) -> Result<Seq>;
+    /// Persist `batches` in order, checking each against earlier accepted batches. Stops before the first refused
+    /// batch while keeping every earlier batch durable, and invokes `on_receipt(index, seq)` once per stored batch
+    /// after commit settles and never for a refused batch.
+    fn commit_batches(
+        &mut self,
+        batches: Vec<Vec<StorageWrite>>,
+        on_receipt: &mut dyn FnMut(usize, Seq),
+    ) -> Result<BatchCommitResult> {
+        let mut seqs = Vec::with_capacity(batches.len());
+        let mut refused = None;
+        for batch in batches {
+            match self.commit(batch) {
+                Ok(seq) => seqs.push(seq),
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            }
+        }
+        let stored = seqs.len();
+        for (index, seq) in seqs.into_iter().enumerate() {
+            on_receipt(index, seq);
+        }
+        Ok(match refused {
+            None => BatchCommitResult::Stored { stored },
+            Some(error) => BatchCommitResult::Refused { stored, error },
+        })
+    }
     /// A fresh ID from the Session-global namespace, greater than every ID minted or stored before, across reopen.
     fn mint_id(&mut self) -> Result<u64>;
     fn conversation(&self, id: ConversationId) -> Result<Option<ConversationRecord>>;
@@ -306,7 +334,7 @@ impl DocumentAction {
     }
 
     fn record_change(&mut self, id: u64, content: &DocumentContent) -> Result<()> {
-        if self.content.is_some() || self.copy.is_some() {
+        if self.has_content_command() {
             return failed(format!("Document {id} has more than one content command"));
         }
         self.content = Some(content.clone());

@@ -504,7 +504,8 @@ impl Lane {
 
     /// A completed prompt: the user's message and the assistant's reply, appended at the tip.
     fn prompt(&self, text: &str) {
-        let mut session = self.values.session().lock().unwrap();
+        let session_lock = self.values.session();
+        let mut session = session_lock.lock().unwrap();
         session
             .append_message(
                 "main",

@@ -1,0 +1,25 @@
+{
+  "version": 6,
+  "tag": "chord_event",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "ids": {
+    "machine_id": "mac-local-01",
+    "terminal_id": "term-01",
+    "forward_id": "fwd-8080",
+    "sequence": 12
+  },
+  "payload": {
+    "kind": "event",
+    "events": [
+      {
+        "hold": 1,
+        "member": 0,
+        "at": 1735430402000,
+        "value": {
+          "notice": "terminal-ready",
+          "exitCode": null
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,89 @@
+[
+  {
+    "contract": "pi.sessions.session",
+    "current_version": 3,
+    "min_supported_version": 1,
+    "versions": [
+      {
+        "version": 1,
+        "fingerprint": "1111111111111111",
+        "changes": [],
+        "grants": [
+          "read",
+          "write"
+        ],
+        "members": [
+          "status",
+          "messages"
+        ]
+      },
+      {
+        "version": 2,
+        "fingerprint": "2222222222222222",
+        "changes": [
+          {
+            "member": "status",
+            "side": "state"
+          }
+        ],
+        "grants": [
+          "read",
+          "write"
+        ],
+        "members": [
+          "status",
+          "messages",
+          "sleeping"
+        ]
+      },
+      {
+        "version": 3,
+        "fingerprint": "3333333333333333",
+        "changes": [
+          {
+            "member": "submit",
+            "side": "args"
+          },
+          {
+            "member": "events",
+            "side": "event"
+          }
+        ],
+        "grants": [
+          "read",
+          "write",
+          "admin"
+        ],
+        "members": [
+          "status",
+          "messages",
+          "sleeping",
+          "events"
+        ]
+      }
+    ]
+  },
+  {
+    "contract": "pi.html-widgets.widget",
+    "current_version": 1,
+    "min_supported_version": 1,
+    "versions": [
+      {
+        "version": 1,
+        "fingerprint": "0123456789abcdef",
+        "changes": [],
+        "grants": [
+          "read",
+          "use",
+          "edit"
+        ],
+        "members": [
+          "state",
+          "presence",
+          "send",
+          "download"
+        ]
+      }
+    ]
+  }
+]

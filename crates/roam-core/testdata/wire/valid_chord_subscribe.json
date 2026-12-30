@@ -1,0 +1,42 @@
+{
+  "version": 6,
+  "tag": "chord_hold",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "frame_length": 459,
+  "ids": {
+    "workspace_id": "0196f8d2-7a4b-7000-8000-000000000001",
+    "thing_id": "0196f8d2-7a4b-7000-8000-000000000003",
+    "kind_id": "pi.markdown-documents.document",
+    "principal_id": "person:0196f8d2-7a4b-7000-8000-000000000002",
+    "revision": 1
+  },
+  "payload": {
+    "kind": "hold",
+    "hold": 1,
+    "type": "pi.markdown-documents.document",
+    "version": 1,
+    "fingerprint": "0123456789abcdef",
+    "params": {
+      "workspace": "0196f8d2-7a4b-7000-8000-000000000001"
+    },
+    "address": {
+      "kind": "pi.markdown-documents.document",
+      "params": {
+        "thing": "0196f8d2-7a4b-7000-8000-000000000003"
+      }
+    },
+    "principal": {
+      "kind": "person",
+      "person": "0196f8d2-7a4b-7000-8000-000000000002",
+      "name": "Ada"
+    },
+    "incarnation": "0196f8d2-7a4b-7000-8000-000000000009",
+    "follows": {
+      "members": [
+        0,
+        1
+      ],
+      "n": 1
+    }
+  }
+}

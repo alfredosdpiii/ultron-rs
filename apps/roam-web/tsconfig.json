@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@ultron/roam/v1": ["../../packages/roam-sdk/src/v1/index.ts"],
+      "@ultron/roam/v1/web": ["../../packages/roam-sdk/src/v1/web.ts"],
+      "@ultron/roam/v1/web/kit": ["../../packages/roam-sdk/src/v1/web-kit.ts"],
+      "@ultron/roam/host": ["../../packages/roam-sdk/src/host/index.ts"],
+      "@ultron/roam/catalog": ["../../packages/roam-sdk/src/catalog/index.ts"],
+      "@earendil-works/pi-roam/v1": ["../../packages/roam-sdk/src/v1/index.ts"],
+      "@earendil-works/pi-roam/v1/web": ["../../packages/roam-sdk/src/v1/web.ts"],
+      "@earendil-works/pi-roam/v1/web/kit": ["../../packages/roam-sdk/src/v1/web-kit.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../../packages/roam-sdk/src/v1/node-builtins.d.ts"]
+}

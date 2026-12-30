@@ -1,0 +1,36 @@
+[package]
+name = "ultron-roam-cli"
+version.workspace = true
+description = "Shared CLI, private instance path resolution, symlink-ancestor trust walker, read-only inventory, and local server control for Ultron Roam"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+autotests = false
+
+[lib]
+name = "roam_cli"
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[[bin]]
+name = "ultron-roam"
+path = "src/bin/ultron-roam.rs"
+
+[dependencies]
+roam-core = { package = "ultron-roam-core", path = "../roam-core", version = "=1.0.2" }
+roam-server = { package = "ultron-roam-server", path = "../roam-server", version = "=1.0.2" }
+rustix = { version = "=1.1.5", features = ["fs", "process", "std"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = "=0.10.9"
+tokio = { version = "=1.53.2", features = ["net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+flate2 = "=1.1.10"
+tempfile = "=3.27.0"
+
+[lints]
+workspace = true

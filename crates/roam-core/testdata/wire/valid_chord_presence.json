@@ -1,0 +1,28 @@
+{
+  "version": 6,
+  "tag": "chord_presence",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "ids": {
+    "workspace_id": "0196f8d2-7a4b-7000-8000-000000000001",
+    "session_id": "0196f8d2-7a4b-7000-8000-000000000010",
+    "principal_id": "worker:0196f8d2-7a4b-7000-8000-000000000010"
+  },
+  "payload": {
+    "kind": "presence",
+    "scope": "workspace",
+    "entries": [
+      {
+        "callerKey": "person:0196f8d2-7a4b-7000-8000-000000000002",
+        "incarnation": "0196f8d2-7a4b-7000-8000-000000000009",
+        "tab": "tab-1",
+        "joinedAt": 1735430400500
+      },
+      {
+        "callerKey": "worker:0196f8d2-7a4b-7000-8000-000000000010",
+        "incarnation": "0196f8d2-7a4b-7000-8000-000000000011",
+        "tab": "worker-main",
+        "joinedAt": 1735430401000
+      }
+    ]
+  }
+}

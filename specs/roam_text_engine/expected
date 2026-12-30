@@ -1,0 +1,5 @@
+TextEngine InvConvergence=holds InvNoLostAckEdit=holds InvMonotoneAnchors=holds InvFoldDeterminism=holds
+broken_divergence InvConvergence=breaks InvNoLostAckEdit=holds InvMonotoneAnchors=holds InvFoldDeterminism=holds
+broken_lost_ack_edit InvConvergence=holds InvNoLostAckEdit=breaks InvMonotoneAnchors=holds InvFoldDeterminism=holds
+broken_anchor_drift InvConvergence=holds InvNoLostAckEdit=holds InvMonotoneAnchors=breaks InvFoldDeterminism=holds
+broken_fold_nondet InvConvergence=holds InvNoLostAckEdit=holds InvMonotoneAnchors=holds InvFoldDeterminism=breaks

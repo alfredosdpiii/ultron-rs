@@ -61,7 +61,7 @@ impl Core {
 
     /// The operation settings a run is admitted with (`ultron.op.state` `settings`).
     pub(super) fn run_settings(&self) -> Value {
-        let mut settings = session_journal::run::default_settings();
+        let mut settings = run::default_settings();
         settings["compaction"] = settings_value(&self.compaction_settings());
         settings
     }
@@ -77,11 +77,11 @@ impl Core {
     /// answer (the tip), as the compaction that answer started was prepared.
     fn prepare_compaction_of(
         &self,
-        pi: &SessionManager,
+        pi: &PiSessionView,
         settings: CompactionSettings,
         before_overflow: bool,
     ) -> Result<Prepared, String> {
-        let mut path: Vec<&Value> = pi.branch_entries(None);
+        let mut path: Vec<Value> = pi.branch_entries();
         if before_overflow
             && path
                 .last()
@@ -89,7 +89,7 @@ impl Core {
         {
             path.pop();
         }
-        let path = session_journal::context::apply_context_edits(&path);
+        let path = crate::storage_port::context::apply_context_edits(&path);
         let preparation = match compaction::prepare_compaction(&path, settings) {
             Some(preparation) => preparation,
             None => {
@@ -103,8 +103,9 @@ impl Core {
                 }
                 .ok_or("Nothing to compact (session too small)")?;
                 let previous_summary = previous.and_then(|index| path[index]["summary"].as_str().map(str::to_string));
-                let projection = pi.build_session_projection();
-                let tokens = compaction::estimate_projected_context_tokens(&projection, &path).tokens;
+                let tokens = pi.build_session_projection().map_or(0, |projection| {
+                    compaction::estimate_projected_context_tokens(&projection, &path).tokens
+                });
                 compaction::CompactionPreparation {
                     first_kept_entry_id: first.to_string(),
                     messages_to_summarize: Vec::new(),
@@ -188,7 +189,7 @@ impl Core {
         }
         let retry = self.summary_retry();
         let id = match self.run.as_mut() {
-            Some(run) => run.journal.compaction_request(&mut lock_session(&self.session), &retry),
+            Some(run) => run.journal.compaction_request(self.session.as_ref(), &retry),
             None => None,
         };
         let Some(id) = id else {
@@ -205,7 +206,7 @@ impl Core {
             let Some(run) = core.run.as_mut() else {
                 return Err("No run is in progress".to_string());
             };
-            let mut session = lock_session(&core.session);
+            let session = core.session.as_ref();
             match step {
                 RetryStep::Wait {
                     usage,
@@ -213,10 +214,9 @@ impl Core {
                     not_before,
                 } => run
                     .journal
-                    .compaction_retry_wait(&mut session, usage.as_ref(), error, not_before),
-                RetryStep::Retry => run.journal.compaction_retry(&mut session),
+                    .compaction_retry_wait(session, usage.as_ref(), error, not_before),
+                RetryStep::Retry => run.journal.compaction_retry(session),
             }
-            drop(session);
             core.journal_error().map_or(Ok(()), Err)
         };
         let (result, last) = self.summary_attempts(
@@ -240,7 +240,7 @@ impl Core {
             Err(message) => {
                 if let (Some(usage), Some(run)) = (last_usage, self.run.as_mut()) {
                     let usage = serde_json::to_value(&usage).unwrap_or(Value::Null);
-                    run.journal.compaction_usage(&mut lock_session(&self.session), &usage);
+                    run.journal.compaction_usage(self.session.as_ref(), &usage);
                 }
                 return Work::Failed(message);
             }
@@ -250,10 +250,9 @@ impl Core {
         let Some(run) = self.run.as_mut() else {
             return Work::Failed("No run is in progress".into());
         };
-        let mut session = lock_session(&self.session);
-        run.journal.compaction_usage(&mut session, &usage);
-        run.journal.complete_compaction(&mut session, &id, entry);
-        drop(session);
+        let session = self.session.as_ref();
+        run.journal.compaction_usage(session, &usage);
+        run.journal.complete_compaction(session, &id, entry);
         match self.journal_error() {
             None => Work::Done,
             Some(error) => Work::Failed(error),
@@ -264,23 +263,21 @@ impl Core {
     /// waited for the boundary is placed, `compaction_end` `declined`. `waiting`: the context entries pending
     /// before the hook.
     fn decline(&mut self, reason: Reason, waiting: usize) {
-        let pending = context_lane::pending_count(&lock_session(&self.session));
+        let pending = context_lane::pending_count(self.session.as_ref());
         if pending > waiting {
             self.queue_update();
         }
         let placement = {
-            let session = lock_session(&self.session);
-            let tip = session.branch_tip(MAIN_LANE).flatten();
-            let (mut writes, placed) = context_lane::placement(&session, tip.clone());
+            let session = self.session.as_ref();
+            let tip = session.branch_tip(MAIN_LANE).ok().flatten().flatten();
+            let (mut writes, placed) = context_lane::placement(session, tip.clone());
             if let Some(placed) = placed.filter(|placed| Some(placed) != tip.as_ref()) {
-                writes.push(Write::set(BRANCH_TIP, MAIN_LANE, placed.into()));
+                writes.push(StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, placed.into()));
             }
             writes
         };
         let resumed = match self.run.as_mut() {
-            Some(run) => run
-                .journal
-                .decline_compaction(&mut lock_session(&self.session), placement),
+            Some(run) => run.journal.decline_compaction(self.session.as_ref(), placement),
             None => false,
         };
         self.compaction_event(reason, Some((Ended::Declined, None)));
@@ -305,12 +302,8 @@ impl Core {
             return Ok(false);
         };
         if let Some(run) = self.run.as_mut() {
-            run.journal.begin_compaction(
-                &mut lock_session(&self.session),
-                reason.name(),
-                prepared.value(&settings),
-                resumed,
-            );
+            run.journal
+                .begin_compaction(self.session.as_ref(), reason.name(), prepared.value(&settings), resumed);
         }
         self.compaction_event(reason, None);
         if self.try_decline_compaction(reason, &prepared, &settings) {
@@ -334,7 +327,8 @@ impl Core {
         if is_overflow {
             return Some((prepared, Reason::Overflow));
         }
-        let path = pi.branch_entries(None);
+        let path_values = pi.branch_entries();
+        let path: Vec<&Value> = path_values.iter().collect();
         let trigger = self
             .run
             .as_ref()
@@ -350,7 +344,7 @@ impl Core {
     }
 
     fn try_decline_compaction(&mut self, reason: Reason, prepared: &Prepared, settings: &CompactionSettings) -> bool {
-        let waiting = context_lane::pending_count(&lock_session(&self.session));
+        let waiting = context_lane::pending_count(self.session.as_ref());
         let window = i64::try_from(self.model.context_window).ok();
         let tokens = i64::try_from(prepared.preparation.tokens_before).unwrap_or(i64::MAX);
         let reserve = i64::try_from(settings.reserve_tokens).unwrap_or(i64::MAX);
@@ -389,7 +383,7 @@ impl Core {
         };
         if let Some(run) = self.run.as_mut() {
             run.journal
-                .compact_with_answer(&lock_session(&self.session), prepared.value(&settings));
+                .compact_with_answer(self.session.as_ref(), prepared.value(&settings));
         }
         self.on_agent_event(AgentEvent::MessageEnd {
             message: Message::Assistant(error),

@@ -1,0 +1,67 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@ultron/roam/v1": [
+        "./src/v1/index.ts"
+      ],
+      "@ultron/roam/v1/server": [
+        "./src/v1/server.ts"
+      ],
+      "@ultron/roam/v1/worker": [
+        "./src/v1/worker.ts"
+      ],
+      "@ultron/roam/v1/web": [
+        "./src/v1/web.ts"
+      ],
+      "@ultron/roam/v1/web/kit": [
+        "./src/v1/web-kit.ts"
+      ],
+      "@ultron/roam/v1/testing": [
+        "./src/v1/testing.ts"
+      ],
+      "@ultron/roam/v1/testing/component": [
+        "./src/v1/testing-component.ts"
+      ],
+      "@ultron/roam/v1/testing/register": [
+        "./src/v1/testing-register.ts"
+      ],
+      "@earendil-works/pi-roam/v1": [
+        "./src/v1/index.ts"
+      ],
+      "@earendil-works/pi-roam/v1/server": [
+        "./src/v1/server.ts"
+      ],
+      "@earendil-works/pi-roam/v1/worker": [
+        "./src/v1/worker.ts"
+      ],
+      "@earendil-works/pi-roam/v1/web": [
+        "./src/v1/web.ts"
+      ],
+      "@earendil-works/pi-roam/v1/web/kit": [
+        "./src/v1/web-kit.ts"
+      ],
+      "@earendil-works/pi-roam/v1/testing": [
+        "./src/v1/testing.ts"
+      ],
+      "@earendil-works/pi-roam/v1/testing/component": [
+        "./src/v1/testing-component.ts"
+      ],
+      "@earendil-works/pi-roam/v1/testing/register": [
+        "./src/v1/testing-register.ts"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

@@ -9,16 +9,16 @@
 //! fsmonitor that sandboxed code can write into the repository's config (Mirror disables checkpoints in a sandbox
 //! for the same reason).
 
-use crate::durable_store::{SharedSession, lock};
 use crate::lane::Lane;
+use crate::storage_port::checkpoints as stored;
+use crate::storage_port::{IntoSharedSessionStorage, SharedSessionStorage};
 use delegation::checkpoints::{self as vcs, Capture, Checkpoint, Limits};
 use serde_json::{Value, json};
-use session_journal::checkpoints as stored;
 use std::path::PathBuf;
 
 /// What a turn's checkpoint needs: where, under which settings, with which `jj` (from the session's PATH).
 pub struct TurnCheckpoints {
-    pub session: SharedSession,
+    pub session: SharedSessionStorage,
     pub cwd: PathBuf,
     /// The merged settings' `checkpoints` object.
     pub settings: Value,
@@ -28,14 +28,20 @@ pub struct TurnCheckpoints {
 
 impl TurnCheckpoints {
     /// The checkpoints of `lane`'s turns in `cwd`, under the merged `settings`, with `jj` from the session's `path`.
-    pub fn of_lane(session: SharedSession, cwd: PathBuf, settings: &Value, lane: &Lane, path: Option<&str>) -> Self {
+    pub fn of_lane(
+        session: impl IntoSharedSessionStorage,
+        cwd: PathBuf,
+        settings: &Value,
+        lane: &Lane,
+        path: Option<&str>,
+    ) -> Self {
         let sandboxed = lane
             .stack
             .host
             .launcher()
             .is_some_and(|launcher| launcher.mode != sandbox::settings::Mode::Off);
         TurnCheckpoints {
-            session,
+            session: session.into_shared_storage(),
             cwd,
             settings: settings["checkpoints"].clone(),
             sandboxed,
@@ -65,7 +71,7 @@ impl TurnCheckpoints {
         if !self.enabled() || key.is_empty() {
             return;
         }
-        let previous = stored::latest_taken(&lock(&self.session)).and_then(|v| Checkpoint::from_json(&v));
+        let previous = stored::latest_taken(self.session.as_ref()).and_then(|v| Checkpoint::from_json(&v));
         let captured = vcs::capture(&self.cwd, previous.as_ref(), &self.limits(), self.jj.as_deref());
         let mut value = match captured {
             Ok(Capture::Outside) => return,
@@ -80,7 +86,7 @@ impl TurnCheckpoints {
         value["kind"] = json!("turn");
         value[field] = json!(key);
         value["createdAt"] = json!(jsrt::date::now_ms());
-        let _ = stored::put(&mut lock(&self.session), key, value);
+        let _ = stored::put(self.session.as_ref(), key, value);
     }
 }
 

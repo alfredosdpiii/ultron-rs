@@ -1,0 +1,3 @@
+DurableStore PrefixDurability=holds ExactlyOnceKey=holds ForkConsistency=holds
+broken_partial_commit PrefixDurability=breaks ExactlyOnceKey=holds ForkConsistency=holds
+broken_duplicate_key PrefixDurability=holds ExactlyOnceKey=breaks ForkConsistency=holds

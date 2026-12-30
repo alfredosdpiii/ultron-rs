@@ -1,0 +1,8 @@
+{
+  "version": 6,
+  "tag": "chord_teleport",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "payload": {
+    "kind": "teleport"
+  }
+}

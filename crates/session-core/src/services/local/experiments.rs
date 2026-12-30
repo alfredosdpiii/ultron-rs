@@ -1,7 +1,7 @@
 use super::{LocalServices, fields};
+use crate::storage_port::ns::EXPERIMENTS;
 use kernel_apis::store::read_versioned;
 use serde_json::{Map, Value, json};
-use session_journal::ns::EXPERIMENTS;
 use std::collections::HashSet;
 
 fn valid_experiment_metadata(map: &Map<String, Value>) -> bool {

@@ -5,8 +5,8 @@
 //! branch fork starts without them (session-journal's fork projection), and refinements follow the main lane's
 //! branch (`mainBranch`).
 
-use crate::durable_store::SharedSession;
 use crate::services::{Branch, BranchSource, SessionDocument, SessionValues};
+use crate::storage_port::{MAIN_LANE, SharedSessionStorage};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -45,19 +45,18 @@ impl kernel::store::DocumentStore for ModuleJobJournal {
 }
 
 /// The session's values (the actor's open session; writes stop once it is handed to a successor).
-pub fn session_values(session: &SharedSession) -> SessionValues {
-    SessionValues::shared(session.clone())
+pub fn session_values(storage: &SharedSessionStorage) -> SessionValues {
+    SessionValues::from_storage(storage.clone())
 }
 
 /// `mainBranch`: the main lane's tip is the anchor of a change, and an anchor applies while it is on the main
 /// lane's path.
 pub fn main_branch(values: &SessionValues) -> BranchSource {
-    let session = values.session().clone();
+    let storage = values.storage().clone();
     Arc::new(move || {
-        let session = crate::durable_store::lock(&session);
-        let anchor = session.branch_tip(session_journal::run::MAIN_LANE).flatten();
-        let on_path: HashSet<String> = session
-            .branch_entries(session_journal::run::MAIN_LANE)
+        let anchor = storage.branch_tip(MAIN_LANE).ok().flatten().flatten();
+        let on_path: HashSet<String> = storage
+            .branch_entries(MAIN_LANE)
             .unwrap_or_default()
             .iter()
             .filter_map(|entry| entry["id"].as_str().map(str::to_string))

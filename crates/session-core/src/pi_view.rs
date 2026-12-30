@@ -2,10 +2,10 @@
 //! entries as Pi entries, in storage (parent-first) order, with the `main` tip mapped to a Pi leaf. Imported entries
 //! keep their Pi originals (`ultron.pi.original`); branch-local copies (`ultron.pi.copyOf`) are not exported.
 
+use crate::storage_port::context::entry_context_messages;
+use crate::storage_port::journal_adapter::pi_js as js;
+use crate::storage_port::{MAIN_LANE, PiSessionView, SessionStoragePort};
 use serde_json::{Map, Value, json};
-use session_file::{SessionManager, SystemEnv, js};
-use session_journal::Session;
-use session_journal::context::entry_context_messages;
 use std::collections::HashMap;
 
 const PI_ENTRY_CUSTOM_TYPE_PREFIX: &str = "pi-session:";
@@ -164,8 +164,8 @@ fn compaction_to_pi(entry: &Value, base: &Map<String, Value>, branch: &[&Value])
 }
 
 /// A format-4 session's tree as Pi entries, and the Pi id of the `main` tip.
-pub fn native_entries_to_pi(session: &Session) -> (Vec<Value>, Option<String>) {
-    let converted = native_session_as_pi(session, false);
+pub fn native_entries_to_pi(storage: &dyn SessionStoragePort) -> (Vec<Value>, Option<String>) {
+    let converted = native_session_as_pi(storage, false);
     (converted.entries, converted.leaf_id)
 }
 
@@ -181,18 +181,19 @@ pub(crate) struct NativeAsPi {
 
 /// `nativeSessionEntriesToPi` of the main lane; with `tip_items`, the tip's own items copied out too (only the export
 /// needs them, and a Pi view is built at every checkpoint).
-pub(crate) fn native_session_as_pi(session: &Session, tip_items: bool) -> NativeAsPi {
-    let state = session.state();
-    let natives = state.entries();
-    let original: HashMap<String, Value> = state
+pub(crate) fn native_session_as_pi(storage: &dyn SessionStoragePort, tip_items: bool) -> NativeAsPi {
+    let natives = storage.entries().unwrap_or_default();
+    let original: HashMap<String, Value> = storage
         .scan_values(PI_ORIGINAL, "")
+        .unwrap_or_default()
         .into_iter()
-        .map(|v| (v.key.clone(), v.value.clone()))
+        .map(|v| (v.key, v.value))
         .collect();
-    let copy_of: HashMap<String, String> = state
+    let copy_of: HashMap<String, String> = storage
         .scan_values(PI_COPY_OF, "")
+        .unwrap_or_default()
         .into_iter()
-        .filter_map(|v| v.value.as_str().map(|s| (v.key.clone(), s.to_string())))
+        .filter_map(|v| v.value.as_str().map(|s| (v.key, s.to_string())))
         .collect();
     let original_id = |id: &str| copy_of.get(id).cloned().unwrap_or_else(|| id.to_string());
     let by_id: HashMap<&str, &Value> = natives.iter().filter_map(|e| Some((str_of(e, "id")?, e))).collect();
@@ -207,7 +208,7 @@ pub(crate) fn native_session_as_pi(session: &Session, tip_items: bool) -> Native
                 .map_or(id, str::to_string),
         )
     };
-    for entry in natives {
+    for entry in &natives {
         let Some(id) = str_of(entry, "id") else { continue };
         if copy_of.contains_key(id) {
             continue;
@@ -240,7 +241,7 @@ pub(crate) fn native_session_as_pi(session: &Session, tip_items: bool) -> Native
         };
         produced.insert(id.to_string(), items);
     }
-    let tip = session.branch_tip(session_journal::run::MAIN_LANE).flatten();
+    let tip = storage.branch_tip(MAIN_LANE).ok().flatten().flatten();
     let leaf_id = pi_id_of(&produced, tip.as_deref());
     let tip_items = tip
         .as_deref()
@@ -261,26 +262,9 @@ pub(crate) fn native_session_as_pi(session: &Session, tip_items: bool) -> Native
     }
 }
 
-/// `PiSessionView`'s manager: the converted entries in an in-memory Pi session, its leaf at the `main` tip.
-pub fn pi_manager(session: &Session) -> SessionManager {
-    let (entries, leaf) = native_entries_to_pi(session);
-    let cwd = session.metadata().cwd.clone();
-    let header = json!({
-        "type": "session", "version": 3, "id": session.id(), "timestamp": jsrt::date::iso_string(0), "cwd": cwd,
-    });
-    let mut manager = SessionManager::in_memory(
-        Box::new(SystemEnv),
-        &cwd,
-        None,
-        Some(std::iter::once(header).chain(entries).collect()),
-    )
-    .or_else(|_| SessionManager::in_memory(Box::new(SystemEnv), &cwd, None, None))
-    .expect("an empty in-memory session");
-    match leaf {
-        Some(leaf) => {
-            let _ = manager.branch(&leaf);
-        }
-        None => manager.reset_leaf(),
-    }
-    manager
+/// Build an in-memory Pi read view from `storage`, positioned at the `main` lane's tip.
+pub fn pi_manager(storage: &dyn SessionStoragePort) -> PiSessionView {
+    let (entries, leaf) = native_entries_to_pi(storage);
+    let meta = storage.metadata();
+    PiSessionView::from_entries(&meta.id, &meta.cwd, entries, leaf.as_deref())
 }

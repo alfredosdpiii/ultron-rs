@@ -243,6 +243,7 @@ fn queue(conversation: &Conversation, kind: SubmissionType) -> SubmissionId {
     let draft = match kind {
         SubmissionType::Input => SubmissionDraft::input("later"),
         SubmissionType::Write => SubmissionDraft::write(json!({ "kind": "note" })),
+        SubmissionType::Continue => unreachable!("continue submissions are never queued"),
     };
     conversation
         .commit(|tx| admit_submission(tx, conversation.id, &draft, 0, QueueModes::default()))

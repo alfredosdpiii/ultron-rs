@@ -1,0 +1,51 @@
+{
+  "name": "@ultron/roam",
+  "version": "1.0.2",
+  "private": true,
+  "type": "module",
+  "description": "Frozen post-gate v1 SDK boundary and Chord Link Wire v6 codec for Pi Roam",
+  "exports": {
+    "./v1": {
+      "types": "./src/v1/index.ts",
+      "import": "./src/v1/index.ts"
+    },
+    "./v1/server": {
+      "types": "./src/v1/server.ts",
+      "import": "./src/v1/server.ts"
+    },
+    "./v1/worker": {
+      "types": "./src/v1/worker.ts",
+      "import": "./src/v1/worker.ts"
+    },
+    "./v1/web": {
+      "types": "./src/v1/web.ts",
+      "import": "./src/v1/web.ts"
+    },
+    "./v1/web/kit": {
+      "types": "./src/v1/web-kit.ts",
+      "import": "./src/v1/web-kit.ts"
+    },
+    "./v1/testing": {
+      "types": "./src/v1/testing.ts",
+      "import": "./src/v1/testing.ts"
+    },
+    "./v1/testing/component": {
+      "types": "./src/v1/testing-component.ts",
+      "import": "./src/v1/testing-component.ts"
+    },
+    "./v1/testing/register": {
+      "types": "./src/v1/testing-register.ts",
+      "import": "./src/v1/testing-register.ts"
+    },
+    "./host": {
+      "types": "./src/host/index.ts",
+      "import": "./src/host/index.ts"
+    },
+    "./catalog": {
+      "types": "./src/catalog/index.ts",
+      "import": "./src/catalog/index.ts"
+    },
+    "./schema/*": "./schema/*"
+  },
+  "dependencies": {}
+}

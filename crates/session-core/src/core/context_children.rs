@@ -15,7 +15,8 @@
 //! Collapse on return stays on the root lane, as in TypeScript.
 
 use super::context_lane::RootBranches;
-use crate::durable_store::{SharedSession, lock as lock_session};
+use crate::storage_port::context::{self, CONTEXT_EDIT_CUSTOM_TYPE, CONTEXT_OMITTED_CUSTOM_TYPE};
+use crate::storage_port::{MAIN_LANE, SharedSessionStorage};
 use crate::subagents::{CONVERSATION_LANE_PREFIX, DurableChildren};
 use durable::{ConversationId, EntryRecord, SubmissionId};
 use harness::chat::SubmissionDraft;
@@ -23,7 +24,6 @@ use jsrt::sync;
 use kernel_apis::ContextControl;
 use kernel_apis::context_control::{CONTEXT_NOTE_CUSTOM_TYPE, ContextBranches, project_note};
 use serde_json::{Value, json};
-use session_journal::context::{CONTEXT_EDIT_CUSTOM_TYPE, CONTEXT_OMITTED_CUSTOM_TYPE};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -93,7 +93,7 @@ pub(crate) fn durable_edits(path: &[Value], durable: &[Option<u64>]) -> Translat
         .iter()
         .rposition(|entry| entry["type"] == "compaction")
         .map_or(0, |i| i + 1);
-    let applied = session_journal::context::apply_context_edits_marked(&path[start..]);
+    let applied = context::apply_context_edits_marked(&path[start..]);
     let mut groups: Vec<(u64, bool, Vec<Value>)> = Vec::new();
     let mut waiting = Vec::new();
     for (offset, item) in applied.iter().enumerate() {
@@ -101,7 +101,7 @@ pub(crate) fn durable_edits(path: &[Value], durable: &[Option<u64>]) -> Translat
         match durable[start + offset] {
             None => {
                 if path[start + offset]["customType"] == CONTEXT_NOTE_CUSTOM_TYPE && item.changed {
-                    waiting.push((start + offset, session_journal::context::convert_to_llm(&visible)));
+                    waiting.push((start + offset, context::convert_to_llm(&visible)));
                 }
             }
             Some(target) => push_durable_group(&mut groups, target, item.changed, visible),
@@ -141,7 +141,7 @@ fn durable_edit_action(target: u64, messages: &[Value]) -> Value {
         json!({"target": target, "action": "omit"})
     } else {
         json!({"target": target, "action": "replace",
-            "messages": session_journal::context::convert_to_llm(messages)})
+            "messages": context::convert_to_llm(messages)})
     }
 }
 
@@ -167,11 +167,7 @@ fn custom_write(lane: &str, custom: &Value, model: Option<Vec<Value>>) -> Value 
 
 fn initial_custom_write(lane: &str, custom_type: &str, custom: &Value) -> Value {
     if custom_type == CONTEXT_NOTE_CUSTOM_TYPE {
-        return custom_write(
-            lane,
-            custom,
-            Some(session_journal::context::convert_to_llm(&project_note(custom))),
-        );
+        return custom_write(lane, custom, Some(context::convert_to_llm(&project_note(custom))));
     }
     custom_write(lane, custom, None)
 }
@@ -180,7 +176,7 @@ fn initial_custom_write(lane: &str, custom_type: &str, custom: &Value) -> Value 
 pub(crate) struct ChildContext {
     /// Weak: the runtime's commit observer holds this, and the children hold the runtime.
     children: Weak<DurableChildren>,
-    session: SharedSession,
+    session: SharedSessionStorage,
     /// Custom entries appended while their lane's turn ran, until its branch shows them.
     queued: Mutex<Vec<Queued>>,
     /// Where a landed context entry is reported: the module.
@@ -190,7 +186,7 @@ pub(crate) struct ChildContext {
 }
 
 impl ChildContext {
-    pub(crate) fn new(children: Arc<DurableChildren>, session: SharedSession) -> ChildContext {
+    pub(crate) fn new(children: Arc<DurableChildren>, session: SharedSessionStorage) -> ChildContext {
         ChildContext {
             children: Arc::downgrade(&children),
             session,
@@ -256,7 +252,7 @@ impl ChildContext {
         let Some(kept) = with.get(1) else {
             return;
         };
-        let converted = session_journal::context::convert_to_llm(std::slice::from_ref(kept));
+        let converted = context::convert_to_llm(std::slice::from_ref(kept));
         if let Some(message) = converted
             .into_iter()
             .find_map(|m| serde_json::from_value::<ai::Message>(m).ok())
@@ -305,8 +301,7 @@ impl ChildContext {
 
     fn append_custom(&self, lane: &str, custom_type: &str, data: &Value) -> Result<String, String> {
         let (id, timestamp) = {
-            let session = lock_session(&self.session);
-            let id = session_journal::lock_clock(&session.clock()).next_id();
+            let id = self.session.next_id();
             (id, jsrt::date::now_ms())
         };
         let custom = json!({"id": id, "parentId": null, "type": "custom", "customType": custom_type, "data": data,
@@ -443,7 +438,7 @@ pub(crate) struct LaneBranches {
 
 impl ContextBranches for LaneBranches {
     fn entries(&self, lane: &str) -> Result<Vec<Value>, String> {
-        if lane == session_journal::run::MAIN_LANE {
+        if lane == MAIN_LANE {
             self.root.entries(lane)
         } else {
             self.children.entries(lane)
@@ -451,7 +446,7 @@ impl ContextBranches for LaneBranches {
     }
 
     fn append_custom(&self, lane: &str, custom_type: &str, data: &Value) -> Result<String, String> {
-        if lane == session_journal::run::MAIN_LANE {
+        if lane == MAIN_LANE {
             self.root.append_custom(lane, custom_type, data)
         } else {
             self.children.append_custom(lane, custom_type, data)
@@ -459,7 +454,7 @@ impl ContextBranches for LaneBranches {
     }
 
     fn tip_id(&self, lane: &str) -> Result<Option<String>, String> {
-        if lane == session_journal::run::MAIN_LANE {
+        if lane == MAIN_LANE {
             self.root.tip_id(lane)
         } else {
             self.children.tip_id(lane)

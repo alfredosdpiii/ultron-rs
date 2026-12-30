@@ -18,7 +18,7 @@ impl StackStores {
     fn module(&self, name: &str) -> Arc<dyn kernel::store::DocumentStore> {
         match &self.values {
             Some(values) => Arc::new(crate::session_modules::ModuleDocument(
-                values.document(session_journal::ns::MODULE, name),
+                values.document(crate::storage_port::ns::MODULE, name),
             )),
             None => Arc::new(FileDocumentStore::new(
                 self.config
@@ -31,7 +31,7 @@ impl StackStores {
     fn jobs(&self) -> Arc<dyn kernel::store::DocumentStore> {
         match &self.values {
             Some(values) => Arc::new(crate::session_modules::ModuleJobJournal(
-                crate::session_modules::ModuleDocument(values.document(session_journal::ns::MODULE, "jobs")),
+                crate::session_modules::ModuleDocument(values.document(crate::storage_port::ns::MODULE, "jobs")),
             )),
             None => Arc::new(kernel::store::FileDocumentStore::new(
                 self.config
@@ -44,8 +44,8 @@ impl StackStores {
     fn memory_document(&self) -> Arc<dyn kernel::store::DocumentStore> {
         match &self.values {
             Some(values) => Arc::new(crate::session_modules::ModuleDocument(values.document(
-                session_journal::ns::MEMORY_ROOT.namespace,
-                session_journal::ns::MEMORY_ROOT.key,
+                crate::storage_port::ns::MEMORY_ROOT.namespace,
+                crate::storage_port::ns::MEMORY_ROOT.key,
             ))),
             None => self.module("memory"),
         }
@@ -53,7 +53,7 @@ impl StackStores {
 
     fn local_services(&self) -> Arc<crate::services::LocalServices> {
         Arc::new(crate::services::LocalServices::worker(match &self.values {
-            Some(values) => Box::new(values.keyed(session_journal::ns::LOCAL)),
+            Some(values) => Box::new(values.keyed(crate::storage_port::ns::LOCAL)),
             None => Box::new(kernel_apis::artifacts::FileKeyedDocuments::new(
                 self.config
                     .session_dir("rlm-modules", &self.session_id)
@@ -804,7 +804,7 @@ fn finalize_stack(
             .lane_steer
             .set(Arc::new(move |lane: &str, message: &str| children.steer(lane, message)));
     }
-    stack.lanes.open(session_journal::run::MAIN_LANE)?;
+    stack.lanes.open(crate::storage_port::MAIN_LANE)?;
     let work = DurableWork::open(
         DurableWorkOptions::new(Arc::new(stack.agents.clone()))
             .schedules(stack.schedules.clone())

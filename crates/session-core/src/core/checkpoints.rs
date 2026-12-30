@@ -3,12 +3,12 @@
 //! another checkpoint.
 
 use super::Core;
-use crate::durable_store::lock as lock_session;
+use crate::storage_port::checkpoints::{self as stored, RESTORE_PREFIX};
+use crate::storage_port::ns::CHECKPOINTS;
 use crate::turn_checkpoints::TurnCheckpoints;
 use delegation::checkpoints::{self as vcs, Checkpoint};
 use jsrt::date::now_ms;
 use serde_json::{Value, json};
-use session_journal::checkpoints::{self as stored, RESTORE_PREFIX};
 
 /// A restore while a run streams.
 pub const RESTORE_WHILE_STREAMING: &str = "Wait for the current response to finish before restoring files.";
@@ -35,7 +35,7 @@ impl Core {
     /// [`Op::Checkpoints`](super::Op::Checkpoints): `{checkpoints: [{key, kind, entryId, commit, createdAt,
     /// skipped?, unchanged?}]}`, oldest first, and whether new ones are recorded.
     pub(super) fn list_checkpoints(&self) -> Value {
-        let listed: Vec<Value> = stored::list(&lock_session(&self.session))
+        let listed: Vec<Value> = stored::list(self.session.as_ref())
             .into_iter()
             .map(|(key, value)| {
                 let mut item = json!({
@@ -80,16 +80,15 @@ impl Core {
         entry_id: Option<&str>,
         key: Option<&str>,
     ) -> Result<(String, Checkpoint), String> {
-        let found = {
-            let session = lock_session(&self.session);
-            match (key, entry_id) {
-                (Some(key), _) => session
-                    .value(session_journal::ns::CHECKPOINTS, key)
-                    .cloned()
-                    .map(|value| (key.to_string(), value)),
-                (None, Some(entry)) => stored::for_entry(&session, entry),
-                (None, None) => return Err("Name a checkpoint or an entry to restore files to".into()),
-            }
+        let found = match (key, entry_id) {
+            (Some(key), _) => self
+                .session
+                .value(CHECKPOINTS, key)
+                .ok()
+                .flatten()
+                .map(|value| (key.to_string(), value)),
+            (None, Some(entry)) => stored::for_entry(self.session.as_ref(), entry),
+            (None, None) => return Err("Name a checkpoint or an entry to restore files to".into()),
         };
         let Some((key, value)) = found else {
             return Err(
@@ -111,16 +110,13 @@ impl Core {
         restored: &vcs::Restored,
     ) -> Result<Value, String> {
         let tip = self.tip();
-        let safety_key = format!(
-            "{RESTORE_PREFIX}{}",
-            session_journal::lock_clock(&lock_session(&self.session).clock()).next_id()
-        );
+        let safety_key = format!("{RESTORE_PREFIX}{}", self.session.next_id());
         let mut safety = restored.safety.to_json();
         safety["kind"] = json!("restore");
         safety["entryId"] = tip.map_or(Value::Null, Value::from);
         safety["restoredTo"] = json!(key);
         safety["createdAt"] = json!(now_ms());
-        stored::put(&mut lock_session(&self.session), &safety_key, safety)?;
+        stored::put(self.session.as_ref(), &safety_key, safety)?;
         let counts = if target.vcs == "git" {
             format!(
                 " ({} written, {} deleted)",

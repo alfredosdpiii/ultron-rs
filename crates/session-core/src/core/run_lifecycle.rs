@@ -5,7 +5,7 @@ use super::*;
 impl Core {
     fn journal(&mut self, event: &AgentEvent) {
         if let Some(run) = self.run.as_mut() {
-            run.journal.event(&mut lock_session(&self.session), event);
+            run.journal.event(self.session.as_ref(), event);
         }
     }
 
@@ -190,14 +190,14 @@ impl Core {
             .cloned()
             .collect();
         let tip = self.tip();
-        let (mut writes, mut parent) = context_lane::placement(&lock_session(&self.session), tip.clone());
+        let (mut writes, mut parent) = context_lane::placement(self.session.as_ref(), tip.clone());
         for queued in &taken {
-            writes.push(Write::message_entry(
+            writes.push(StorageWriteOp::message_entry(
                 &queued.entry_id,
                 parent.as_deref(),
                 queued.message.clone(),
             ));
-            writes.push(Write::delete(PENDING_ENTRY, &queued.entry_id));
+            writes.push(StorageWriteOp::delete_value(PENDING_ENTRY, &queued.entry_id));
             parent = Some(queued.entry_id.clone());
         }
         let trigger = taken.last().map(|q| q.entry_id.clone());
@@ -216,7 +216,7 @@ impl Core {
             });
         }
         if let Some(placed) = parent.filter(|placed| Some(placed) != tip.as_ref()) {
-            writes.push(Write::set(BRANCH_TIP, MAIN_LANE, placed.into()));
+            writes.push(StorageWriteOp::set_value(BRANCH_TIP, MAIN_LANE, placed.into()));
         }
         let mut inbox = self.lane_state()["inbox"].clone();
         if let Some(items) = inbox.as_array_mut() {
@@ -225,8 +225,7 @@ impl Core {
         self.taken.extend(taken.iter().map(|q| q.entry_id.clone()));
         if let Some(run) = self.run.as_mut() {
             run.journal.set_inbox(inbox);
-            run.journal
-                .begin_with(&mut lock_session(&self.session), writes, trigger);
+            run.journal.begin_with(self.session.as_ref(), writes, trigger);
         }
     }
 
@@ -268,7 +267,7 @@ impl Core {
             .filter(|run| !run.cancelled && run.error.is_none())
             .and_then(|run| self.unanswered(run.submission));
         let _ = self.context.run_end(MAIN_LANE);
-        let waiting = context_lane::pending_count(&lock_session(&self.session));
+        let waiting = context_lane::pending_count(self.session.as_ref());
         let placed = self.branches.place(true);
         self.record_run_end_errors(unanswered, placed);
         self.announce();
@@ -296,7 +295,7 @@ impl Core {
         let run = self.run.as_ref()?;
         let aborted = run.cancelled;
         let finished = if aborted {
-            run.journal.finish_aborted(&mut lock_session(&self.session))
+            run.journal.finish_aborted(self.session.as_ref())
         } else {
             let code = if run.compaction_failed {
                 "summarization_failed"
@@ -304,7 +303,7 @@ impl Core {
                 "assistant_error"
             };
             let failure = run.error.as_deref().map(|m| (code, m));
-            run.journal.finish(Some(&mut lock_session(&self.session)), failure)
+            run.journal.finish(Some(self.session.as_ref()), failure)
         };
         finished.is_ok().then_some(aborted)
     }
@@ -525,7 +524,7 @@ impl Core {
         if !auto_name {
             return Ok(None);
         }
-        if names::apply_auto_name(&mut lock_session(&self.session), text)?.is_none() {
+        if names::apply_auto_name(self.session.as_ref(), text)?.is_none() {
             return Ok(None);
         }
         self.name_changed();
@@ -577,9 +576,11 @@ impl Core {
     }
 
     fn admit_run_journal(&mut self, prompt: &Value, take_queued: bool) -> Result<(RunJournal, Vec<Value>), String> {
-        let lane_config = lock_session(&self.session)
+        let lane_config = self
+            .session
             .value(LANE_CONFIG, MAIN_LANE)
-            .cloned()
+            .ok()
+            .flatten()
             .unwrap_or(Value::Null);
         let settings = self.run_settings();
         let captured: Vec<(String, Value)> = select_accepted(&sync::lock(&self.queues), take_queued);
@@ -588,7 +589,7 @@ impl Core {
             items.retain(|item| !captured.iter().any(|(id, _)| item["entryId"] == id.as_str()));
         }
         let journal = RunJournal::admit(
-            Some(&mut lock_session(&self.session)),
+            Some(self.session.as_ref()),
             lane_config,
             prompt.clone(),
             (self.model.max_tokens, self.model.context_window),
@@ -637,12 +638,8 @@ impl Core {
 
     fn fail_model_unavailable(&mut self, journal: RunJournal) -> String {
         let identity = json!({"provider": self.model.provider, "modelId": self.model.id});
-        let result = journal.fail_configuration(
-            &mut lock_session(&self.session),
-            "model_unavailable",
-            MODEL_UNAVAILABLE,
-            identity,
-        );
+        let result =
+            journal.fail_configuration(self.session.as_ref(), "model_unavailable", MODEL_UNAVAILABLE, identity);
         self.announce();
         result.err().unwrap_or_else(|| MODEL_UNAVAILABLE.to_string())
     }
@@ -663,7 +660,7 @@ impl Core {
         let submission = match self.start_turn(&prompt, &prompt_entry) {
             Ok(submission) => submission,
             Err(error) => {
-                let _ = journal.finish(Some(&mut lock_session(&self.session)), Some(("run_failed", &error)));
+                let _ = journal.finish(Some(self.session.as_ref()), Some(("run_failed", &error)));
                 return fail_prompt(error, waiter);
             }
         };
@@ -761,8 +758,7 @@ impl Core {
             return Err(EMPTY_QUEUED.into());
         }
         let message = user_message(message, images);
-        let entry_id =
-            entry_id.unwrap_or_else(|| session_journal::lock_clock(&lock_session(&self.session).clock()).next_id());
+        let entry_id = entry_id.unwrap_or_else(|| self.session.next_id());
         let mut lane_state = self.lane_state();
         if let Some(inbox) = lane_state["inbox"].as_array_mut() {
             inbox.push(json!({"entryId": entry_id, "kind": kind.name()}));
@@ -770,10 +766,12 @@ impl Core {
         if let Some(run) = self.run.as_mut() {
             run.journal.set_inbox(lane_state["inbox"].clone());
         }
-        lock_session(&self.session).commit(&[
-            Write::set(PENDING_ENTRY, &entry_id, json!({"type": "message", "payload": message})),
-            Write::set(LANE_STATE, MAIN_LANE, lane_state),
-        ])?;
+        self.session
+            .commit(&[
+                StorageWriteOp::set_value(PENDING_ENTRY, &entry_id, json!({"type": "message", "payload": message})),
+                StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, lane_state),
+            ])
+            .map_err(|err| err.to_string())?;
         sync::lock(&self.queues).items.push(Queued {
             kind,
             message,
@@ -794,9 +792,12 @@ impl Core {
         if let Some(inbox) = lane_state["inbox"].as_array_mut() {
             inbox.retain(|item| !ids.iter().any(|id| item["entryId"] == id.as_str()));
         }
-        let mut writes: Vec<Write> = ids.iter().map(|id| Write::delete(PENDING_ENTRY, id)).collect();
-        writes.push(Write::set(LANE_STATE, MAIN_LANE, lane_state));
-        lock_session(&self.session).commit(&writes)?;
+        let mut writes: Vec<StorageWriteOp> = ids
+            .iter()
+            .map(|id| StorageWriteOp::delete_value(PENDING_ENTRY, id))
+            .collect();
+        writes.push(StorageWriteOp::set_value(LANE_STATE, MAIN_LANE, lane_state));
+        self.session.commit(&writes).map_err(|err| err.to_string())?;
         if !ids.is_empty() {
             self.withdraw_queued(ids);
         }

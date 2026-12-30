@@ -479,7 +479,7 @@ impl Worker {
     }
 
     fn handle_run_ended(&mut self, lane: &str, run_id: &str, aborted: bool) {
-        if lane == session_journal::run::MAIN_LANE && aborted {
+        if lane == crate::storage_port::MAIN_LANE && aborted {
             let root = (self.options.root_of_run)(run_id);
             if sync::lock(&self.counts).aborted.insert(root.clone()) {
                 self.save_chains();
@@ -608,7 +608,7 @@ impl Worker {
 
     /// Why an idle lane's events must not start a run; `None` when they may.
     fn refusal(&self, lane: &str, events: &[RuntimeEvent]) -> Option<String> {
-        if lane != session_journal::run::MAIN_LANE {
+        if lane != crate::storage_port::MAIN_LANE {
             return Some("child lanes are never re-invoked".into());
         }
         let Some(root) = chain_root(events) else {

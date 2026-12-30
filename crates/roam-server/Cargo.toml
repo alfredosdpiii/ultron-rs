@@ -1,0 +1,49 @@
+[package]
+name = "ultron-roam-server"
+version.workspace = true
+description = "Single-owner server election, peer-credential authenticated local control socket, and boot lifecycle for Ultron Roam"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+autotests = false
+
+[lib]
+name = "roam_server"
+
+[[bin]]
+name = "roam-server-bench"
+path = "src/bin/roam-server-bench.rs"
+
+[[test]]
+name = "it"
+path = "tests/it.rs"
+
+[dependencies]
+base64 = "=0.23.1"
+getrandom = "=0.4.3"
+host = { package = "ultron-host", path = "../host", version = "=1.0.2" }
+kernel = { package = "ultron-kernel", path = "../kernel", version = "=1.0.2" }
+kernel-apis = { package = "ultron-kernel-apis", path = "../kernel-apis", version = "=1.0.2" }
+portable-pty = "=0.9.0"
+regex = "=1.13.1"
+ring = "=0.17.14"
+roam-codemode = { package = "ultron-roam-codemode", path = "../roam-codemode", version = "=1.0.2" }
+roam-core = { package = "ultron-roam-core", path = "../roam-core", version = "=1.0.2" }
+roam-data = { package = "ultron-roam-data", path = "../roam-data", version = "=1.0.2" }
+flate2 = "=1.1.10"
+roam-plugins = { package = "ultron-roam-plugins", path = "../roam-plugins", version = "=1.0.2" }
+rusqlite = { version = "=0.40.2", features = ["bundled", "backup"] }
+rustix = { version = "=1.1.5", features = ["fs", "process", "std"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.151"
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
+tokio = { version = "=1.53.2", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+ultron-sandbox = { path = "../sandbox", version = "=1.0.2" }
+walkdir = "=2.5.0"
+websocket = { package = "ultron-websocket", path = "../websocket", version = "=1.0.2" }
+zeroize = "=1.9.1"
+
+[lints]
+workspace = true

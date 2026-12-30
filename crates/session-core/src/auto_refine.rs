@@ -573,7 +573,7 @@ impl AutoRefine {
 
 /// The refinement ids the context shows since its last compaction (`None`: no refinements message since).
 pub fn shown(entries: &[Value]) -> Option<Vec<String>> {
-    let details = *session_journal::context::custom_details_since_compaction(entries, REFINEMENTS).last()?;
+    let details = *crate::storage_port::context::custom_details_since_compaction(entries, REFINEMENTS).last()?;
     let ids = details["ids"].as_array().into_iter().flatten();
     Some(ids.filter_map(|id| id.as_str().map(str::to_string)).collect())
 }

@@ -7,11 +7,9 @@ use super::*;
 pub(super) fn lane_config_resolving(
     flags: &ModelFlags,
     env: &RunEnv,
-    session: Option<&mut Session>,
+    session: Option<&dyn SessionStoragePort>,
 ) -> Result<(Value, Model, bool), String> {
-    let stored = session
-        .as_ref()
-        .and_then(|s| s.value(session_journal::ns::LANE_CONFIG, "main").cloned());
+    let stored = session.and_then(|s| s.value(LANE_CONFIG, MAIN_LANE).ok().flatten());
     let (wanted, flag_model) = desired_lane_config(flags, env, stored)?;
     let config = match session {
         Some(session) => apply_session_lane_config(session, flags, env, &wanted, flag_model.as_ref().ok())?,
@@ -50,25 +48,29 @@ fn desired_lane_config(
 }
 
 fn apply_session_lane_config(
-    session: &mut Session,
+    session: &dyn SessionStoragePort,
     flags: &ModelFlags,
     env: &RunEnv,
     wanted: &Value,
     flag_model: Option<&Model>,
 ) -> Result<Value, String> {
-    let mut config = run::ensure_lane(session, wanted)?;
+    let mut config = run::ensure_main_lane(session, wanted)?;
     if let Some(level) = flags.thinking.as_ref().filter(|_| flags.model.is_none())
         && config["thinkingLevel"] != json!(level)
     {
         config["thinkingLevel"] = json!(level);
-        session.commit(&[Write::set(LANE_CONFIG, MAIN_LANE, config.clone())])?;
+        session
+            .commit(&[StorageWriteOp::set_value(LANE_CONFIG, MAIN_LANE, config.clone())])
+            .map_err(|err| err.to_string())?;
     }
     if claude_root_requested(&*env.var)
         && let Some(m) = flag_model
         && config["model"]["provider"] != json!(m.provider)
     {
         config["model"] = json!({"provider": m.provider, "modelId": m.id});
-        session.commit(&[Write::set(LANE_CONFIG, MAIN_LANE, config.clone())])?;
+        session
+            .commit(&[StorageWriteOp::set_value(LANE_CONFIG, MAIN_LANE, config.clone())])
+            .map_err(|err| err.to_string())?;
     }
     Ok(config)
 }
@@ -95,32 +97,54 @@ fn resolve_configured_model(
 }
 
 impl Core {
-    /// Open `options.metadata`'s session with its lane. `tx` is the actor's own input (runs report through it).
+    /// Open `options.metadata`'s session with the default `session-journal` adapter.
     pub fn open(options: OpenOptions, tx: Sender<Input>, sink: EventSink) -> Result<Core, String> {
-        let OpenOptions {
+        let repo = Arc::new(JournalSessionRepositoryAdapter::new(&options.session_root));
+        let storage = repo.open_legacy_metadata(&options.metadata)?;
+        let sessions_dir = options
+            .session_root
+            .join(crate::storage_port::journal_adapter::session_directory_name(
+                &options.metadata.cwd,
+            ));
+        let storage_options = StorageOpenOptions {
+            env: options.env,
+            flags: options.flags,
+            sessions_dir,
+            mode: options.mode,
+            services: options.services,
+            auto_name: options.auto_name,
+        };
+        Self::open_with_storage(storage, Some(repo), None, storage_options, tx, sink)
+    }
+
+    /// Open a session over any pluggable [`SharedSessionStorage`] (e.g. `MemorySessionStorage` or Roam SQLite).
+    pub fn open_with_storage(
+        session: SharedSessionStorage,
+        repo: Option<SharedSessionRepository>,
+        durable_override: Option<Box<dyn durable::Storage + Send>>,
+        options: StorageOpenOptions,
+        tx: Sender<Input>,
+        sink: EventSink,
+    ) -> Result<Core, String> {
+        let StorageOpenOptions {
             env,
             flags,
-            session_root,
-            metadata,
+            sessions_dir,
             mode,
             services,
             auto_name,
         } = options;
-        let repo = SessionRepo::new(&session_root, SystemClock::shared());
-        let mut session = repo.open(&metadata)?;
-        crate::format_version::assert_session_formats_readable(&session)?;
-        let (recovered, resume) = recover_or_prepare_resume(&mut session)?;
-        let sessions_dir = session_root.join(session_journal::catalog::session_directory_name(&metadata.cwd));
+        crate::format_version::assert_session_formats_readable(session.as_ref())?;
+        let (recovered, resume) = recover_or_prepare_resume(session.as_ref(), durable_override.is_some())?;
         trace_startup(&env, "worker.harness");
         let mut runtime = Runtime::new(&env, &mode, sessions_dir, services)?;
         trace_startup(&env, "worker.resources-loaded");
         let loki_notice = crate::loki_notice::LokiNotice::start(&runtime.config);
-        let (config, model, model_unavailable) = lane_config_resolving(&flags, &env, Some(&mut session))?;
+        let (config, model, model_unavailable) = lane_config_resolving(&flags, &env, Some(session.as_ref()))?;
         let keys = crate::request_keys::Keys::session(flags.api_key.clone(), &model.provider, &env);
-        let announced = session.state().entries().len();
-        let announced_usage = session.state().usage_rows().len();
-        let session_id = session.id().to_string();
-        let session: SharedSession = Arc::new(Mutex::new(session));
+        let announced = session.entry_count().map_err(|err| err.to_string())?;
+        let announced_usage = session.usage_rows().map_err(|err| err.to_string())?.len();
+        let session_id = session.session_id();
         let values = crate::session_modules::session_values(&session);
         runtime.services.values = Some(values.clone());
         let children = crate::subagents::DurableChildren::new();
@@ -139,6 +163,7 @@ impl Core {
         let queues = build_initial_queues(&recovered);
         let durable = durable_turns::open_durable(
             &session,
+            durable_override,
             &tx,
             &lane,
             provider.clone(),
@@ -184,20 +209,28 @@ fn trace_startup(env: &RunEnv, label: &str) {
     crate::startup_trace::trace_startup((env.var)(crate::startup_trace::TRACE_ENV).as_deref(), label);
 }
 
-fn recover_or_prepare_resume(session: &mut Session) -> Result<(crate::recovery::Recovered, Option<String>), String> {
-    let open_operation = session
+fn recover_or_prepare_resume(
+    mut storage: &dyn SessionStoragePort,
+    has_external_durable: bool,
+) -> Result<(crate::recovery::Recovered, Option<String>), String> {
+    let open_operation = storage
         .value(LANE_STATE, MAIN_LANE)
+        .ok()
+        .flatten()
         .and_then(|state| state["currentOperationId"].as_str().map(str::to_string));
-    let durable_records = crate::durable_store::has_records(session)
+    let has_durable = has_external_durable || crate::durable_store::has_records(storage);
+    let durable_records = has_durable
         && open_operation.as_ref().is_none_or(|operation| {
-            session
-                .value(session_journal::ns::OP_META, operation)
+            storage
+                .value(crate::storage_port::ns::OP_META, operation)
+                .ok()
+                .flatten()
                 .is_none_or(|meta| meta["intent"]["kind"].as_str().is_none_or(|kind| kind == "run"))
         });
     let recovered = match &open_operation {
-        Some(_) if !durable_records => crate::recovery::settle(session)?,
+        Some(_) if !durable_records => crate::recovery::settle(&mut storage)?,
         _ => crate::recovery::Recovered {
-            queued: crate::recovery::inbox(session),
+            queued: crate::recovery::inbox(storage),
             ..Default::default()
         },
     };
@@ -206,7 +239,7 @@ fn recover_or_prepare_resume(session: &mut Session) -> Result<(crate::recovery::
 
 fn wire_context_control(
     lane: &Lane,
-    session: &SharedSession,
+    session: &SharedSessionStorage,
     children: &Arc<crate::subagents::DurableChildren>,
     env: &RunEnv,
 ) -> (
@@ -328,7 +361,7 @@ fn install_background_loops(
     tx: &Sender<Input>,
     durable: &durable_turns::Durable,
     children: Arc<crate::subagents::DurableChildren>,
-    session: &SharedSession,
+    session: &SharedSessionStorage,
 ) -> Arc<crate::async_events::Dispatcher> {
     let events = event_lanes::install(
         lane,
@@ -357,10 +390,10 @@ fn assemble_core(
     provider: Arc<Provider>,
     env: RunEnv,
     keys: crate::request_keys::Keys,
-    repo: SessionRepo,
+    repo: Option<SharedSessionRepository>,
     runtime: Runtime,
     model: Model,
-    session: SharedSession,
+    session: SharedSessionStorage,
     lane: Lane,
     tx: Sender<Input>,
     sink: EventSink,
@@ -439,11 +472,16 @@ fn finish_open(core: &mut Core, resume: Option<String>) -> Result<(), String> {
         core.branches.place(true)?;
     }
     core.durable.chat.resume().map_err(|e| e.to_string())?;
-    let forked = lock_session(&core.session)
+    let forked = core
+        .session
         .value(SESSION_START.0, SESSION_START.1)
+        .ok()
+        .flatten()
         .is_some();
     if forked {
-        lock_session(&core.session).commit(&[Write::delete(SESSION_START.0, SESSION_START.1)])?;
+        core.session
+            .commit(&[StorageWriteOp::delete_value(SESSION_START.0, SESSION_START.1)])
+            .map_err(|err| err.to_string())?;
     }
     Ok(())
 }

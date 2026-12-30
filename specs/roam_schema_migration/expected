@@ -1,0 +1,3 @@
+SchemaMigration AtomicPublication=holds NoSilentReset=holds FingerprintFenced=holds
+broken_partial_publish AtomicPublication=breaks NoSilentReset=holds FingerprintFenced=holds
+broken_fingerprint_drift AtomicPublication=holds NoSilentReset=holds FingerprintFenced=breaks

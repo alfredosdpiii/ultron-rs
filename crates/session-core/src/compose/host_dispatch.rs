@@ -328,7 +328,7 @@ impl RuntimeEvents {
     pub fn root_lines(&self, events: &[RuntimeEvent]) -> Vec<String> {
         events
             .iter()
-            .filter(|e| e.lane == session_journal::run::MAIN_LANE)
+            .filter(|e| e.lane == crate::storage_port::MAIN_LANE)
             .map(|e| {
                 crate::async_events::runtime_event_line(&e.kind, &e.id, &e.status, &e.summary, &e.fetch, &self.mask)
             })

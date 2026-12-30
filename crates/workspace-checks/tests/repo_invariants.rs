@@ -269,7 +269,7 @@ fn no_tmp_literal_in_prod_src() {
             "sandbox/src/launcher.rs",
             r#"out.extend([s("--bind"), p(&self.tmp), s("/tmp")]);"#,
         ),
-        ("verify-store/src/hermetic.rs", r#""/tmp".to_string(),"#),
+        ("verify-store/src/hermetic.rs", r#""/tmp".into(),"#),
         // Connect-only probe for a server an older binary runs at its /tmp socket.
         ("daemon/src/instance.rs", r#".chain([PathBuf::from("/tmp")])"#),
     ];

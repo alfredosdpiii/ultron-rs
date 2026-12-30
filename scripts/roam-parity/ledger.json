@@ -1,0 +1,1413 @@
+{
+  "schema_version": 1,
+  "pin": {
+    "upstream_repo": "earendil-works/pi",
+    "upstream_sha": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+    "upstream_package_version": "1.12.0",
+    "ultron_base_sha": "20cd82dd"
+  },
+  "co_located_cycle_pairs": [
+    [
+      "pi.chrome",
+      "pi.things"
+    ]
+  ],
+  "plugins": [
+    {
+      "slug": "agent-to-agent",
+      "name": "pi.agent-to-agent",
+      "title": "Agent to agent",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.sessions"
+      ],
+      "optional": [
+        "pi.things",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "auth",
+      "name": "pi.auth",
+      "title": "Sign-in methods",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.secrets"
+      ],
+      "optional": [
+        "pi.things"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "backup",
+      "name": "pi.backup",
+      "title": "Backup",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.environments",
+        "pi.secrets",
+        "pi.sessions"
+      ],
+      "optional": [
+        "pi.harness",
+        "pi.radius"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "canvas",
+      "name": "pi.canvas",
+      "title": "Canvas",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.harness"
+      ],
+      "optional": [
+        "pi.mentions",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "chrome",
+      "name": "pi.chrome",
+      "title": "Page frame",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.control",
+        "pi.sign-in",
+        "pi.things"
+      ],
+      "optional": [
+        "pi.commands",
+        "pi.mentions",
+        "pi.preferences"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "coding",
+      "name": "pi.coding",
+      "title": "Coding",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.layout",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "optional": [
+        "pi.backup",
+        "pi.chrome",
+        "pi.commands",
+        "pi.environments",
+        "pi.harness",
+        "pi.markdown-documents",
+        "pi.mentions",
+        "pi.providers",
+        "pi.radius",
+        "pi.secrets",
+        "pi.subagents",
+        "pi.things",
+        "pi.tools"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "commands",
+      "name": "pi.commands",
+      "title": "Commands and keys",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.preferences"
+      ],
+      "optional": [
+        "pi.chrome",
+        "pi.mentions"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "context",
+      "name": "pi.context",
+      "title": "Context tools",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.search"
+      ],
+      "optional": [
+        "pi.harness",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "control",
+      "name": "pi.control",
+      "title": "Plugins",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.chrome",
+        "pi.environments",
+        "pi.harness",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "debug",
+      "name": "pi.debug",
+      "title": "Session info",
+      "facets": [
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.harness",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "docs",
+      "name": "pi.docs",
+      "title": "Docs",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.harness"
+      ],
+      "optional": [
+        "pi.control",
+        "pi.environments"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "environments",
+      "name": "pi.environments",
+      "title": "Machines",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.harness"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "files",
+      "name": "pi.files",
+      "title": "Files",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.environments",
+        "pi.harness",
+        "pi.layout",
+        "pi.mentions",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "git",
+      "name": "pi.git",
+      "title": "Git",
+      "facets": [
+        "S"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.vcs"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "harness",
+      "name": "pi.harness",
+      "title": "Agent harness",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.environments",
+        "pi.mentions",
+        "pi.providers",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "home",
+      "name": "pi.home",
+      "title": "Home",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.providers"
+      ],
+      "optional": [
+        "pi.auth",
+        "pi.backup",
+        "pi.chrome",
+        "pi.coding",
+        "pi.environments",
+        "pi.harness",
+        "pi.mcp",
+        "pi.public-address",
+        "pi.radius",
+        "pi.sessions",
+        "pi.tools"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "host-bridge",
+      "name": "pi.host-bridge",
+      "title": "Desktop app bridge",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.chrome"
+      ],
+      "optional": [
+        "pi.mentions",
+        "pi.preferences"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "html-widgets",
+      "name": "pi.html-widgets",
+      "title": "HTML widgets",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.mentions",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "layout",
+      "name": "pi.layout",
+      "title": "Pane layout",
+      "facets": [
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.chrome",
+        "pi.commands",
+        "pi.mentions"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "markdown-documents",
+      "name": "pi.markdown-documents",
+      "title": "Markdown documents",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.harness",
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.mentions",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "mcp",
+      "name": "pi.mcp",
+      "title": "MCP servers",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.auth",
+        "pi.secrets"
+      ],
+      "optional": [
+        "pi.environments",
+        "pi.harness",
+        "pi.radius",
+        "pi.sessions"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "mentions",
+      "name": "pi.mentions",
+      "title": "Mentions",
+      "facets": [
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.environments"
+      ],
+      "optional": [
+        "pi.harness",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "model-tools",
+      "name": "pi.model-tools",
+      "title": "Model tools",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.environments",
+        "pi.harness",
+        "pi.providers",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "onboarding",
+      "name": "pi.onboarding",
+      "title": "Build your Pi",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.coding",
+        "pi.home",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "optional": [
+        "pi.auth",
+        "pi.chrome",
+        "pi.environments",
+        "pi.harness",
+        "pi.html-widgets",
+        "pi.prompt",
+        "pi.providers",
+        "pi.radius",
+        "pi.things",
+        "pi.tools"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "ports",
+      "name": "pi.ports",
+      "title": "Port forwards",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.environments",
+        "pi.harness",
+        "pi.radius",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "preferences",
+      "name": "pi.preferences",
+      "title": "Preferences",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [],
+      "optional": [],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "prompt",
+      "name": "pi.prompt",
+      "title": "Prompt",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.mentions",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "providers",
+      "name": "pi.providers",
+      "title": "Model providers",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.auth",
+        "pi.secrets"
+      ],
+      "optional": [
+        "pi.backup",
+        "pi.commands",
+        "pi.harness",
+        "pi.mentions",
+        "pi.radius",
+        "pi.shell-env"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "public-address",
+      "name": "pi.public-address",
+      "title": "Public address",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.harness",
+        "pi.sign-in",
+        "pi.things"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "radius",
+      "name": "pi.radius",
+      "title": "Radius",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.auth",
+        "pi.secrets",
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.backup",
+        "pi.environments",
+        "pi.harness",
+        "pi.mcp",
+        "pi.ports",
+        "pi.preferences",
+        "pi.providers",
+        "pi.things"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "runner",
+      "name": "pi.runner",
+      "title": "Session runner",
+      "facets": [
+        "S",
+        "A"
+      ],
+      "requires": [],
+      "optional": [],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "search",
+      "name": "pi.search",
+      "title": "Session search",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.commands",
+        "pi.harness",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "secrets",
+      "name": "pi.secrets",
+      "title": "Secrets",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.backup",
+        "pi.providers",
+        "pi.radius"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "sessions",
+      "name": "pi.sessions",
+      "title": "Sessions",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.commands",
+        "pi.environments",
+        "pi.files",
+        "pi.harness",
+        "pi.mentions",
+        "pi.providers"
+      ],
+      "optional": [
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "shell-env",
+      "name": "pi.shell-env",
+      "title": "Shell environment",
+      "facets": [
+        "S"
+      ],
+      "requires": [],
+      "optional": [],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "sign-in",
+      "name": "pi.sign-in",
+      "title": "Sign-in",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.backup",
+        "pi.things"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "ssh",
+      "name": "pi.ssh",
+      "title": "SSH hosts",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.secrets"
+      ],
+      "optional": [
+        "pi.backup",
+        "pi.environments",
+        "pi.harness"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "subagents",
+      "name": "pi.subagents",
+      "title": "Subagents",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.sessions"
+      ],
+      "optional": [
+        "pi.commands",
+        "pi.harness",
+        "pi.mentions",
+        "pi.providers",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "terminals",
+      "name": "pi.terminals",
+      "title": "Terminals",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.environments",
+        "pi.files",
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.harness",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "things",
+      "name": "pi.things",
+      "title": "Workspaces",
+      "facets": [
+        "B"
+      ],
+      "requires": [
+        "pi.chrome",
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.auth",
+        "pi.commands",
+        "pi.environments",
+        "pi.mentions"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "tools",
+      "name": "pi.tools",
+      "title": "Coding tools",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.files",
+        "pi.harness",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "transcript",
+      "name": "pi.transcript",
+      "title": "Transcript",
+      "facets": [
+        "S",
+        "B"
+      ],
+      "requires": [
+        "pi.mentions",
+        "pi.sessions"
+      ],
+      "optional": [
+        "pi.commands",
+        "pi.harness",
+        "pi.layout",
+        "pi.preferences",
+        "pi.providers"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "translations",
+      "name": "pi.translations",
+      "title": "Translations",
+      "facets": [
+        "B"
+      ],
+      "requires": [],
+      "optional": [
+        "pi.agent-to-agent",
+        "pi.auth",
+        "pi.backup",
+        "pi.canvas",
+        "pi.chrome",
+        "pi.coding",
+        "pi.commands",
+        "pi.context",
+        "pi.control",
+        "pi.debug",
+        "pi.docs",
+        "pi.environments",
+        "pi.files",
+        "pi.git",
+        "pi.harness",
+        "pi.home",
+        "pi.html-widgets",
+        "pi.layout",
+        "pi.markdown-documents",
+        "pi.mcp",
+        "pi.mentions",
+        "pi.model-tools",
+        "pi.onboarding",
+        "pi.ports",
+        "pi.preferences",
+        "pi.prompt",
+        "pi.providers",
+        "pi.public-address",
+        "pi.radius",
+        "pi.search",
+        "pi.secrets",
+        "pi.sessions",
+        "pi.sign-in",
+        "pi.ssh",
+        "pi.subagents",
+        "pi.terminals",
+        "pi.things",
+        "pi.tools",
+        "pi.transcript",
+        "pi.vcs"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "slug": "vcs",
+      "name": "pi.vcs",
+      "title": "Version control",
+      "facets": [
+        "S",
+        "A",
+        "B"
+      ],
+      "requires": [
+        "pi.environments",
+        "pi.harness",
+        "pi.sign-in"
+      ],
+      "optional": [
+        "pi.files",
+        "pi.sessions",
+        "pi.transcript"
+      ],
+      "parity_status": "verified"
+    }
+  ],
+  "cli_commands": [
+    {
+      "command": "apply",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "config",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "config check",
+      "category": "config_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "list",
+      "category": "top_level",
+      "allowed_flags": [
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "login",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--port",
+        "--host",
+        "--public-host",
+        "--radius",
+        "--link",
+        "--no-open"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "logout",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "migrate",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--dry-run"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "paths",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin check",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin check-updates",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin install",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--yes"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin list",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--json",
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin new",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--name",
+        "--title",
+        "--description",
+        "--release",
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin off",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--only",
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin on",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--only",
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin remove",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin retry",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin sources",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--json"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "plugin update",
+      "category": "plugin_subcommand",
+      "allowed_flags": [
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "restart",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--port",
+        "--host",
+        "--public-host",
+        "--wait",
+        "--replacing"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "restore",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--port",
+        "--host",
+        "--public-host",
+        "--from",
+        "--radius",
+        "--device",
+        "--no-open"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "server",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--port",
+        "--host",
+        "--public-host"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "start",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--port",
+        "--host",
+        "--public-host",
+        "--no-open"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "status",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir"
+      ],
+      "parity_status": "verified"
+    },
+    {
+      "command": "stop",
+      "category": "top_level",
+      "allowed_flags": [
+        "--pi",
+        "--dir",
+        "--wait"
+      ],
+      "parity_status": "verified"
+    }
+  ],
+  "cli_flags": [
+    {
+      "flag": "--description",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "plugin new"
+      ]
+    },
+    {
+      "flag": "--device",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "restore"
+      ]
+    },
+    {
+      "flag": "--dir",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "start",
+        "login",
+        "logout",
+        "server",
+        "status",
+        "stop",
+        "restart",
+        "apply",
+        "paths",
+        "config",
+        "config check",
+        "restore",
+        "migrate",
+        "plugin new",
+        "plugin on",
+        "plugin off",
+        "plugin list",
+        "plugin install",
+        "plugin remove",
+        "plugin retry",
+        "plugin update",
+        "plugin check-updates",
+        "plugin sources"
+      ]
+    },
+    {
+      "flag": "--dry-run",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "migrate"
+      ]
+    },
+    {
+      "flag": "--from",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "restore"
+      ]
+    },
+    {
+      "flag": "--help",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "global"
+      ]
+    },
+    {
+      "flag": "--host",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "start",
+        "server",
+        "restart",
+        "restore",
+        "login"
+      ]
+    },
+    {
+      "flag": "--json",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "paths",
+        "list",
+        "config",
+        "config check",
+        "plugin check",
+        "plugin list",
+        "plugin check-updates",
+        "plugin sources"
+      ]
+    },
+    {
+      "flag": "--link",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "login"
+      ]
+    },
+    {
+      "flag": "--name",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "plugin new"
+      ]
+    },
+    {
+      "flag": "--no-open",
+      "value_type": "boolean",
+      "origin": "ultron_extension",
+      "applies_to": [
+        "start",
+        "login",
+        "restore"
+      ],
+      "note": "Ultron headless/CI extension flag; absent from upstream apps/roam/src/bin.ts at d5c6ac06"
+    },
+    {
+      "flag": "--only",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "plugin on",
+        "plugin off"
+      ]
+    },
+    {
+      "flag": "--pi",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "start",
+        "login",
+        "logout",
+        "server",
+        "status",
+        "stop",
+        "restart",
+        "apply",
+        "paths",
+        "config",
+        "config check",
+        "restore",
+        "migrate",
+        "plugin new",
+        "plugin on",
+        "plugin off",
+        "plugin list",
+        "plugin install",
+        "plugin remove",
+        "plugin retry",
+        "plugin update",
+        "plugin check-updates",
+        "plugin sources"
+      ]
+    },
+    {
+      "flag": "--port",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "start",
+        "server",
+        "restart",
+        "restore",
+        "login"
+      ]
+    },
+    {
+      "flag": "--public-host",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "start",
+        "server",
+        "restart",
+        "restore",
+        "login"
+      ]
+    },
+    {
+      "flag": "--radius",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "login",
+        "restore"
+      ]
+    },
+    {
+      "flag": "--release",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "plugin new"
+      ]
+    },
+    {
+      "flag": "--replacing",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "restart"
+      ]
+    },
+    {
+      "flag": "--title",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "plugin new"
+      ]
+    },
+    {
+      "flag": "--version",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "global"
+      ]
+    },
+    {
+      "flag": "--wait",
+      "value_type": "string",
+      "origin": "upstream",
+      "applies_to": [
+        "stop",
+        "restart"
+      ]
+    },
+    {
+      "flag": "--yes",
+      "value_type": "boolean",
+      "origin": "upstream",
+      "applies_to": [
+        "plugin install"
+      ]
+    }
+  ],
+  "phase1_release": {
+    "status": "verified",
+    "open_blockers": 0,
+    "pr_count": 58,
+    "specs_count": 58,
+    "platforms_gated": [
+      "linux",
+      "macos"
+    ],
+    "followup_milestones": [
+      {
+        "id": "ERNDL-1059",
+        "platform": "windows",
+        "status": "tracked_post_phase1",
+        "summary": "Windows support tracked as a post-Linux/macOS follow-up milestone"
+      }
+    ]
+  }
+}

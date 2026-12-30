@@ -1,0 +1,33 @@
+{
+  "version": 6,
+  "tag": "chord_result",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "frame_length": null,
+  "ids": {
+    "widget_id": "pi.html-widgets.card-1",
+    "revision": 3
+  },
+  "payload": {
+    "isoDate": "2026-12-29T01:46:00.125Z",
+    "timestampMs": 1798508760125,
+    "binary": {
+      "encoding": "base64",
+      "data": "aGVsbG8gd29ybGQ=",
+      "segmentRef": {
+        "$bytes": 0
+      }
+    },
+    "explicitNull": null,
+    "orderedList": [
+      "first",
+      "second",
+      "third",
+      "second"
+    ],
+    "orderedObject": {
+      "zeta": 1,
+      "alpha": 2,
+      "middle": null
+    }
+  }
+}

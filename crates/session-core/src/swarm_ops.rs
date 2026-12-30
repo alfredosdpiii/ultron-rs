@@ -42,7 +42,7 @@ impl SwarmOps {
     }
 
     fn conversation(&self, lane: &str) -> Option<ConversationId> {
-        if lane == session_journal::run::MAIN_LANE {
+        if lane == crate::storage_port::MAIN_LANE {
             return Some(ROOT_CONVERSATION_ID);
         }
         if let Some(id) = lane.strip_prefix(CONVERSATION_LANE_PREFIX) {

@@ -447,7 +447,7 @@ fn spawn_observer_worker(
     ledger: delegation::usage::UsageLedger,
     reservation: delegation::usage::Reservation,
     root: Option<String>,
-    session: SharedSession,
+    session: SharedSessionStorage,
     tx: Sender<Input>,
     operation: String,
     request: String,
@@ -472,7 +472,7 @@ fn spawn_observer_worker(
         let _ = ledger.settle(&reservation, Some(status), Some(&measurement));
         let _ = ledger.record_turn(root.as_deref(), measurement.total_tokens, measurement.cost);
         let _ = record_usage_row(
-            &mut lock_session(&session),
+            session.as_ref(),
             usage.map_or(Value::Null, |usage| json!(usage)),
             json!({"source":"observer", "requestKey":request, "status":status, "provider":model.provider, "model":model.id}),
         );

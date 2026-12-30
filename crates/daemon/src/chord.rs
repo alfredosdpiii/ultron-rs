@@ -497,3 +497,60 @@ impl WireEncoder {
         Ok(update)
     }
 }
+
+/// Listener callback invoked with `(ops, sequence)` whenever a [`ChordStateSource`] mutates.
+pub type StateDeltaListener = Arc<dyn Fn(&[Op], u64) + Send + Sync>;
+
+/// Reusable state observation seam implemented by [`State`] for reactive Chord adapters.
+pub trait ChordStateSource: Send + Sync {
+    fn snapshot(&self) -> (u64, Value);
+    fn subscribe_deltas(&self, listener: StateDeltaListener) -> (u64, Value, u64);
+    fn unsubscribe_deltas(&self, token: u64);
+}
+
+impl ChordStateSource for State {
+    fn snapshot(&self) -> (u64, Value) {
+        let inner = self.lock();
+        (inner.sequence, inner.value.clone())
+    }
+
+    fn subscribe_deltas(&self, listener: StateDeltaListener) -> (u64, Value, u64) {
+        self.subscribe(listener)
+    }
+
+    fn unsubscribe_deltas(&self, token: u64) {
+        self.unsubscribe(token);
+    }
+}
+
+/// Reusable service-dispatch seam implemented by [`Endpoint`].
+pub trait ChordServiceHost: Send + Sync {
+    fn dispatch_call(&self, call: &Call, publish: Publish) -> ServiceResult;
+    fn dispose_host(&self);
+}
+
+impl ChordServiceHost for Endpoint {
+    fn dispatch_call(&self, call: &Call, publish: Publish) -> ServiceResult {
+        self.invoke(call, publish)
+    }
+
+    fn dispose_host(&self) {
+        self.dispose();
+    }
+}
+
+/// Reusable per-subscription state wire encoder seam implemented by [`WireEncoder`].
+pub trait ChordWireStateCodec: Send {
+    fn encode_service_snapshot(&mut self, snapshot: &Value) -> Result<Value, String>;
+    fn encode_service_update(&mut self, update: &Value) -> Result<Value, String>;
+}
+
+impl ChordWireStateCodec for WireEncoder {
+    fn encode_service_snapshot(&mut self, snapshot: &Value) -> Result<Value, String> {
+        self.encode_snapshot(snapshot)
+    }
+
+    fn encode_service_update(&mut self, update: &Value) -> Result<Value, String> {
+        self.encode_update(update)
+    }
+}

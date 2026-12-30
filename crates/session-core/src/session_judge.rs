@@ -43,8 +43,7 @@ fn usage_row(values: &crate::services::SessionValues, receipt: &Receipt) {
         "escalation": receipt.escalation,
         "cost": spend.cost,
     });
-    let mut session = crate::durable_store::lock(values.session());
-    let _ = crate::core::record_usage_row(&mut session, usage, details);
+    let _ = crate::core::record_usage_row(values.storage().as_ref(), usage, details);
 }
 
 /// The session's usage ledger as the judge seat reserves and settles its calls in it: each a `model` call keyed by

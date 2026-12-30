@@ -95,8 +95,22 @@ pub enum TaskStatus {
     Pending,
     Running,
     Waiting,
+    Sleeping,
     Completing,
     Terminal,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskStatus::Pending => "pending",
+            TaskStatus::Running => "running",
+            TaskStatus::Waiting => "waiting",
+            TaskStatus::Sleeping => "sleeping",
+            TaskStatus::Completing => "completing",
+            TaskStatus::Terminal => "terminal",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,22 +118,56 @@ pub enum TaskStatus {
 pub enum JoinPolicy {
     FailFast,
     AllSettled,
+    Any,
+}
+
+/// One signal key a sleeping task waits for.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalKey {
+    pub signal: String,
+    pub key: String,
+}
+
+/// Why a parked task woke from its last wait or sleep.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WakeReason {
+    Time,
+    Expired,
+    Signal { signal: String, key: String },
+    Tasks { ended: Vec<TaskId> },
 }
 
 /// Complete durable execution state of a task.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+///
+/// `PendingWoken` and `RunningWoken` carry an optional `wake` reason while keeping `Pending { checkpoint }` and
+/// `Running { checkpoint }` source-compatible for existing callers.
+#[derive(Clone, Debug, PartialEq)]
 pub enum TaskState {
     Pending {
         checkpoint: Value,
     },
+    PendingWoken {
+        checkpoint: Value,
+        wake: WakeReason,
+    },
     Running {
         checkpoint: Value,
+    },
+    RunningWoken {
+        checkpoint: Value,
+        wake: WakeReason,
     },
     Waiting {
         checkpoint: Value,
         on: Vec<TaskId>,
         policy: JoinPolicy,
+    },
+    Sleeping {
+        checkpoint: Value,
+        until: Option<u64>,
+        signals: Option<Vec<SignalKey>>,
     },
     Completing {
         outcome: TaskOutcome,
@@ -129,14 +177,140 @@ pub enum TaskState {
     },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+enum RawTaskState {
+    Pending {
+        checkpoint: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wake: Option<WakeReason>,
+    },
+    Running {
+        checkpoint: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wake: Option<WakeReason>,
+    },
+    Waiting {
+        checkpoint: Value,
+        on: Vec<TaskId>,
+        policy: JoinPolicy,
+    },
+    Sleeping {
+        checkpoint: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signals: Option<Vec<SignalKey>>,
+    },
+    Completing {
+        outcome: TaskOutcome,
+    },
+    Terminal {
+        outcome: TaskOutcome,
+    },
+}
+
+impl Serialize for TaskState {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let raw = match self {
+            TaskState::Pending { checkpoint } => RawTaskState::Pending {
+                checkpoint: checkpoint.clone(),
+                wake: None,
+            },
+            TaskState::PendingWoken { checkpoint, wake } => RawTaskState::Pending {
+                checkpoint: checkpoint.clone(),
+                wake: Some(wake.clone()),
+            },
+            TaskState::Running { checkpoint } => RawTaskState::Running {
+                checkpoint: checkpoint.clone(),
+                wake: None,
+            },
+            TaskState::RunningWoken { checkpoint, wake } => RawTaskState::Running {
+                checkpoint: checkpoint.clone(),
+                wake: Some(wake.clone()),
+            },
+            TaskState::Waiting { checkpoint, on, policy } => RawTaskState::Waiting {
+                checkpoint: checkpoint.clone(),
+                on: on.clone(),
+                policy: *policy,
+            },
+            TaskState::Sleeping {
+                checkpoint,
+                until,
+                signals,
+            } => RawTaskState::Sleeping {
+                checkpoint: checkpoint.clone(),
+                until: *until,
+                signals: signals.clone(),
+            },
+            TaskState::Completing { outcome } => RawTaskState::Completing {
+                outcome: outcome.clone(),
+            },
+            TaskState::Terminal { outcome } => RawTaskState::Terminal {
+                outcome: outcome.clone(),
+            },
+        };
+        raw.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TaskState {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        Ok(match RawTaskState::deserialize(deserializer)? {
+            RawTaskState::Pending { checkpoint, wake: None } => TaskState::Pending { checkpoint },
+            RawTaskState::Pending {
+                checkpoint,
+                wake: Some(wake),
+            } => TaskState::PendingWoken { checkpoint, wake },
+            RawTaskState::Running { checkpoint, wake: None } => TaskState::Running { checkpoint },
+            RawTaskState::Running {
+                checkpoint,
+                wake: Some(wake),
+            } => TaskState::RunningWoken { checkpoint, wake },
+            RawTaskState::Waiting { checkpoint, on, policy } => TaskState::Waiting { checkpoint, on, policy },
+            RawTaskState::Sleeping {
+                checkpoint,
+                until,
+                signals,
+            } => TaskState::Sleeping {
+                checkpoint,
+                until,
+                signals,
+            },
+            RawTaskState::Completing { outcome } => TaskState::Completing { outcome },
+            RawTaskState::Terminal { outcome } => TaskState::Terminal { outcome },
+        })
+    }
+}
+
 impl TaskState {
     pub fn status(&self) -> TaskStatus {
         match self {
-            TaskState::Pending { .. } => TaskStatus::Pending,
-            TaskState::Running { .. } => TaskStatus::Running,
+            TaskState::Pending { .. } | TaskState::PendingWoken { .. } => TaskStatus::Pending,
+            TaskState::Running { .. } | TaskState::RunningWoken { .. } => TaskStatus::Running,
             TaskState::Waiting { .. } => TaskStatus::Waiting,
+            TaskState::Sleeping { .. } => TaskStatus::Sleeping,
             TaskState::Completing { .. } => TaskStatus::Completing,
             TaskState::Terminal { .. } => TaskStatus::Terminal,
+        }
+    }
+
+    pub fn wake(&self) -> Option<&WakeReason> {
+        match self {
+            TaskState::PendingWoken { wake, .. } | TaskState::RunningWoken { wake, .. } => Some(wake),
+            _ => None,
+        }
+    }
+
+    pub fn checkpoint(&self) -> Option<&Value> {
+        match self {
+            TaskState::Pending { checkpoint }
+            | TaskState::PendingWoken { checkpoint, .. }
+            | TaskState::Running { checkpoint }
+            | TaskState::RunningWoken { checkpoint, .. }
+            | TaskState::Waiting { checkpoint, .. }
+            | TaskState::Sleeping { checkpoint, .. } => Some(checkpoint),
+            TaskState::Completing { .. } | TaskState::Terminal { .. } => None,
         }
     }
 }
@@ -215,6 +389,22 @@ pub struct TaskRecord {
 pub enum SubmissionType {
     Input,
     Write,
+    Continue,
+}
+
+/// Outcome of a multi-batch commit: how many prefix batches became durable and any refusal on the next batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchCommitResult {
+    Stored { stored: usize },
+    Refused { stored: usize, error: crate::StorageError },
+}
+
+impl BatchCommitResult {
+    pub fn stored(&self) -> usize {
+        match self {
+            BatchCommitResult::Stored { stored } | BatchCommitResult::Refused { stored, .. } => *stored,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

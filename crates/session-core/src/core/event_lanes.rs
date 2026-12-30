@@ -152,7 +152,7 @@ pub(super) fn install(
     chat: ChatHarness,
     children: Arc<DurableChildren>,
     stop: harness::scheduler::Cancel,
-    session: SharedSession,
+    session: SharedSessionStorage,
 ) -> Arc<Dispatcher> {
     let stack = lane.stack.clone();
     let agents = stack.agents.clone();
@@ -173,11 +173,15 @@ pub(super) fn install(
         tools.cancel_root(root);
     }));
     options.chains = crate::async_events::Chains::from_value(
-        lock_session(&session).value(session_journal::ns::MODULE, crate::async_events::CHAINS_MODULE),
+        session
+            .value(crate::storage_port::ns::MODULE, crate::async_events::CHAINS_MODULE)
+            .ok()
+            .flatten()
+            .as_ref(),
     );
     options.save_chains = Some(Arc::new(move |chains: &crate::async_events::Chains| {
-        let _ = lock_session(&session).commit(&[Write::set(
-            session_journal::ns::MODULE,
+        let _ = session.commit(&[StorageWriteOp::set_value(
+            crate::storage_port::ns::MODULE,
             crate::async_events::CHAINS_MODULE,
             chains.to_value(),
         )]);

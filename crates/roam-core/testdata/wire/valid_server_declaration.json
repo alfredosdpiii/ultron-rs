@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "tag": "server_declaration",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "frame_length": 394,
+  "ids": {
+    "pi_name": "pi.markdown-documents",
+    "plugin_id": "pi.markdown-documents",
+    "principal_id": "server"
+  },
+  "payload": {
+    "api": {
+      "name": "@earendil-works/pi-roam",
+      "versions": [
+        "v1"
+      ]
+    },
+    "status": {
+      "kind": "running",
+      "port": 4317,
+      "host": "127.0.0.1",
+      "publicHosts": [],
+      "version": "1.0.2",
+      "build": null,
+      "startedAt": 1735430400000,
+      "failedStarts": 0
+    },
+    "manifest": {
+      "name": "pi.markdown-documents",
+      "version": "1.0.2",
+      "title": "Markdown Documents",
+      "description": "Markdown notes and specs",
+      "icon": null,
+      "requires": [
+        "pi.things"
+      ],
+      "default": "on"
+    }
+  }
+}

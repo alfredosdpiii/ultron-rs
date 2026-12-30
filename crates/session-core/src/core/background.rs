@@ -9,9 +9,7 @@ impl Core {
         if !self.auto_memory.recall_ready() || !crate::auto_memory::worth_recalling(text) {
             return None;
         }
-        let entries = lock_session(&self.session)
-            .branch_entries(MAIN_LANE)
-            .unwrap_or_default();
+        let entries = self.session.branch_entries(MAIN_LANE).unwrap_or_default();
         let shown = crate::auto_memory::shown(&entries);
         let recalled = self.auto_memory.recall(&self.lane.stack, text, &shown);
         crate::auto_memory::recall_message(&recalled, now_ms() as u64)
@@ -30,9 +28,7 @@ impl Core {
             return None;
         }
         let rigor = std::path::PathBuf::from(self.runtime.config.bundled_skills()?).join("pstack/rigor");
-        let entries = lock_session(&self.session)
-            .branch_entries(MAIN_LANE)
-            .unwrap_or_default();
+        let entries = self.session.branch_entries(MAIN_LANE).unwrap_or_default();
         let shown = crate::playbook_route::shown(&entries);
         crate::playbook_route::playbook_message(text, &rigor, &shown, now_ms() as u64)
     }
@@ -43,9 +39,7 @@ impl Core {
         if !self.auto_refine.on {
             return None;
         }
-        let entries = lock_session(&self.session)
-            .branch_entries(MAIN_LANE)
-            .unwrap_or_default();
+        let entries = self.session.branch_entries(MAIN_LANE).unwrap_or_default();
         let shown = crate::auto_refine::shown(&entries);
         let recent_turns: Vec<String> = entries
             .iter()
@@ -78,9 +72,7 @@ impl Core {
         if aborted {
             return;
         }
-        let entries = lock_session(&self.session)
-            .branch_entries(MAIN_LANE)
-            .unwrap_or_default();
+        let entries = self.session.branch_entries(MAIN_LANE).unwrap_or_default();
         let store = self.lane.stack.mined_procedures.clone();
         let ok = !failed;
         let ts = now_ms() as u64;
@@ -122,8 +114,7 @@ impl Core {
     /// and past its cooldown (crate::auto_refine).
     fn refine_after_compaction(&self) {
         let newest = {
-            let session = lock_session(&self.session);
-            let entries = session.branch_entries(MAIN_LANE).unwrap_or_default();
+            let entries = self.session.branch_entries(MAIN_LANE).unwrap_or_default();
             entries
                 .iter()
                 .rev()
@@ -155,10 +146,9 @@ impl Core {
             return;
         }
         let (session_id, entries) = {
-            let session = lock_session(&self.session);
             (
-                session.id().to_string(),
-                session.branch_entries(MAIN_LANE).unwrap_or_default(),
+                self.session.session_id(),
+                self.session.branch_entries(MAIN_LANE).unwrap_or_default(),
             )
         };
         let cwd = self.runtime.config.cwd.display().to_string();
@@ -175,10 +165,9 @@ impl Core {
             return;
         }
         let (session_id, entries) = {
-            let session = lock_session(&self.session);
             (
-                session.id().to_string(),
-                session.branch_entries(MAIN_LANE).unwrap_or_default(),
+                self.session.session_id(),
+                self.session.branch_entries(MAIN_LANE).unwrap_or_default(),
             )
         };
         let cwd = self.runtime.config.cwd.display().to_string();

@@ -280,7 +280,7 @@ fn route_allowed(file: &str, question: bool, document: bool) -> bool {
 
 /// Playbooks shown on the branch since its last compaction.
 pub fn shown(entries: &[Value]) -> Vec<String> {
-    session_journal::context::custom_details_since_compaction(entries, PLAYBOOK_CUSTOM_TYPE)
+    crate::storage_port::context::custom_details_since_compaction(entries, PLAYBOOK_CUSTOM_TYPE)
         .into_iter()
         .filter_map(|details| details["playbook"].as_str().map(str::to_string))
         .collect()

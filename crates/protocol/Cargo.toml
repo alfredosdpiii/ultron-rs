@@ -15,6 +15,11 @@ jsrt = { package = "ultron-jsrt", path = "../jsrt", version = "=1.0.2" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = { version = "=1.0.151", features = ["float_roundtrip", "preserve_order"] }
 
+[dev-dependencies]
+roam-core = { package = "ultron-roam-core", path = "../roam-core", version = "=1.0.2" }
+roam-server = { package = "ultron-roam-server", path = "../roam-server", version = "=1.0.2" }
+tokio = { version = "=1.53.2", features = ["io-util", "macros", "rt"] }
+
 [lints]
 workspace = true
 

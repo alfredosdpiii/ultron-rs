@@ -184,13 +184,7 @@ pub(super) fn checkpoint_of(record: &TaskRecord) -> Option<&Value> {
 }
 
 pub(super) fn status_name(status: TaskStatus) -> &'static str {
-    match status {
-        TaskStatus::Pending => "pending",
-        TaskStatus::Running => "running",
-        TaskStatus::Waiting => "waiting",
-        TaskStatus::Completing => "completing",
-        TaskStatus::Terminal => "terminal",
-    }
+    status.as_str()
 }
 
 /// Whether a definition can take the task at reservation: same version, or newer with a migration.

@@ -39,6 +39,7 @@ model-scope = { package = "ultron-model-scope", path = "../model-scope", version
 protocol = { package = "ultron-protocol", path = "../protocol", version = "=1.0.2" }
 regex = "=1.13.1"
 resources = { package = "ultron-resources", path = "../resources", version = "=1.0.2" }
+roam-core = { package = "ultron-roam-core", path = "../roam-core", version = "=1.0.2" }
 sandbox = { package = "ultron-sandbox", path = "../sandbox", version = "=1.0.2" }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 session-file = { package = "ultron-session-file", path = "../session-file", version = "=1.0.2" }

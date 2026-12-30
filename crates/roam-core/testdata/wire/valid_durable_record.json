@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "tag": "durable_record",
+  "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
+  "frame_length": 221,
+  "ids": {
+    "conversation_id": "1",
+    "document_id": "9",
+    "task_id": "task-100",
+    "submission_id": "sub-100",
+    "sequence": 42
+  },
+  "payload": {
+    "format": 1,
+    "type": "commit",
+    "seq": 42,
+    "writes": [
+      {
+        "type": "conversation.create",
+        "record": {
+          "id": 1
+        }
+      },
+      {
+        "type": "document.create",
+        "record": {
+          "id": 9,
+          "kind": "pi.markdown-documents.document",
+          "key": "readme",
+          "data": null
+        },
+        "ordinal": 1
+      }
+    ]
+  }
+}

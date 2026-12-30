@@ -1,0 +1,3 @@
+Wire RejectBeforeEffect=holds ContractVersionFenced=holds DispatchAccounted=holds
+broken_accept_wrong_version RejectBeforeEffect=breaks ContractVersionFenced=breaks DispatchAccounted=holds
+broken_dispatch_before_validate RejectBeforeEffect=breaks ContractVersionFenced=breaks DispatchAccounted=holds

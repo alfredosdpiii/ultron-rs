@@ -1,0 +1,417 @@
+{
+  "oracle_commit": "d5c6ac06",
+  "mark_of_cases": [
+    {
+      "input": "server",
+      "expected": "s-rNM0M7MbUlI1EDLJs-eg"
+    },
+    {
+      "input": "person:alice",
+      "expected": "vCzjjmoMWBF4XCzSOLQQQQ"
+    },
+    {
+      "input": "agent:sess-42",
+      "expected": "Yiffuq9a88H_mNt6S35XzA"
+    },
+    {
+      "input": "",
+      "expected": "47DEQpj8HBSa-_TImW-5JA"
+    }
+  ],
+  "mutation_wire_tuples": [
+    {
+      "name": "insert_next_plain",
+      "json": [
+        0,
+        "1.0",
+        4,
+        "abc"
+      ]
+    },
+    {
+      "name": "insert_next_in_word",
+      "json": [
+        1,
+        "1.0",
+        4,
+        "d"
+      ]
+    },
+    {
+      "name": "insert_new_start",
+      "json": [
+        2,
+        null,
+        0,
+        "1.0",
+        0,
+        "hello \ud83d\ude00"
+      ]
+    },
+    {
+      "name": "insert_new_in_word",
+      "json": [
+        3,
+        "0.0",
+        2,
+        "2.1",
+        0,
+        "xy"
+      ]
+    },
+    {
+      "name": "delete_range",
+      "json": [
+        4,
+        "0.0",
+        1,
+        "0.0",
+        3,
+        3
+      ]
+    }
+  ],
+  "row_wire_tuples": [
+    {
+      "name": "edit_row",
+      "json": [
+        0,
+        1,
+        1,
+        1,
+        [
+          [
+            2,
+            null,
+            0,
+            "1.0",
+            0,
+            "hi"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "join_row",
+      "json": [
+        1,
+        2,
+        1,
+        "mark_abc"
+      ]
+    },
+    {
+      "name": "fold_row",
+      "json": [
+        2,
+        3,
+        "l2"
+      ]
+    },
+    {
+      "name": "leave_row",
+      "json": [
+        3,
+        4,
+        1
+      ]
+    }
+  ],
+  "mutation_parity_cases": [
+    {
+      "name": "disjoint_inserts_and_delete",
+      "initial": "hello world",
+      "mutations": [
+        [
+          2,
+          "0.0",
+          4,
+          "1.0",
+          0,
+          " brave"
+        ],
+        [
+          2,
+          "0.0",
+          10,
+          "2.0",
+          0,
+          "!"
+        ],
+        [
+          4,
+          "0.0",
+          0,
+          "0.0",
+          4,
+          5
+        ]
+      ],
+      "expected_applied": [
+        true,
+        true,
+        true
+      ],
+      "expected_text": " brave world!"
+    },
+    {
+      "name": "overlapping_inserts_after_same_id_stack_in_arrival_order",
+      "initial": "ab",
+      "mutations": [
+        [
+          2,
+          "0.0",
+          0,
+          "1.0",
+          0,
+          "X"
+        ],
+        [
+          2,
+          "0.0",
+          0,
+          "2.0",
+          0,
+          "Y"
+        ]
+      ],
+      "expected_applied": [
+        true,
+        true
+      ],
+      "expected_text": "aYXb"
+    },
+    {
+      "name": "duplicate_resend_dropped",
+      "initial": "ab",
+      "mutations": [
+        [
+          2,
+          "0.0",
+          0,
+          "1.0",
+          0,
+          "mine"
+        ],
+        [
+          2,
+          "0.0",
+          0,
+          "1.0",
+          0,
+          "mine"
+        ]
+      ],
+      "expected_applied": [
+        true,
+        false
+      ],
+      "expected_text": "amineb"
+    },
+    {
+      "name": "unknown_anchor_dropped",
+      "initial": "ab",
+      "mutations": [
+        [
+          2,
+          "9.9",
+          0,
+          "1.0",
+          0,
+          "ghost"
+        ]
+      ],
+      "expected_applied": [
+        false
+      ],
+      "expected_text": "ab"
+    },
+    {
+      "name": "plain_insert_after_deleted_id_lands_at_tombstone",
+      "initial": "abc",
+      "mutations": [
+        [
+          4,
+          "0.0",
+          1,
+          "0.0",
+          1,
+          1
+        ],
+        [
+          2,
+          "0.0",
+          1,
+          "1.0",
+          0,
+          "Z"
+        ]
+      ],
+      "expected_applied": [
+        true,
+        true
+      ],
+      "expected_text": "aZc"
+    },
+    {
+      "name": "in_word_insert_tag1_dropped_when_left_deleted",
+      "initial": "hello",
+      "mutations": [
+        [
+          4,
+          "0.0",
+          4,
+          "0.0",
+          4,
+          1
+        ],
+        [
+          1,
+          "0.0",
+          4,
+          "s"
+        ]
+      ],
+      "expected_applied": [
+        true,
+        false
+      ],
+      "expected_text": "hell"
+    },
+    {
+      "name": "in_word_insert_tag3_dropped_when_left_deleted",
+      "initial": "hello",
+      "mutations": [
+        [
+          4,
+          "0.0",
+          2,
+          "0.0",
+          2,
+          1
+        ],
+        [
+          3,
+          "0.0",
+          2,
+          "1.0",
+          0,
+          "x"
+        ]
+      ],
+      "expected_applied": [
+        true,
+        false
+      ],
+      "expected_text": "helo"
+    },
+    {
+      "name": "delete_slack_boundary_10_applies_11_drops",
+      "initial": "abcd",
+      "mutations": [
+        [
+          2,
+          "0.0",
+          1,
+          "1.0",
+          0,
+          "0123456789"
+        ],
+        [
+          4,
+          "0.0",
+          1,
+          "0.0",
+          2,
+          2
+        ]
+      ],
+      "expected_applied": [
+        true,
+        true
+      ],
+      "expected_text": "ad"
+    },
+    {
+      "name": "delete_slack_exceeded_by_11_drops",
+      "initial": "abcd",
+      "mutations": [
+        [
+          2,
+          "0.0",
+          1,
+          "1.0",
+          0,
+          "0123456789x"
+        ],
+        [
+          4,
+          "0.0",
+          1,
+          "0.0",
+          2,
+          2
+        ]
+      ],
+      "expected_applied": [
+        true,
+        false
+      ],
+      "expected_text": "ab0123456789xcd"
+    },
+    {
+      "name": "surrogate_pair_emoji_mid_insert_and_mid_delete_dropped",
+      "initial": "a\ud83d\ude00b",
+      "mutations": [
+        [
+          2,
+          "0.0",
+          1,
+          "1.0",
+          0,
+          "X"
+        ],
+        [
+          4,
+          "0.0",
+          1,
+          "0.0",
+          1,
+          1
+        ],
+        [
+          4,
+          "0.0",
+          2,
+          "0.0",
+          2,
+          1
+        ],
+        [
+          2,
+          "0.0",
+          2,
+          "1.1",
+          0,
+          "\ud83c\udf89"
+        ],
+        [
+          4,
+          "0.0",
+          1,
+          "0.0",
+          2,
+          2
+        ]
+      ],
+      "expected_applied": [
+        false,
+        false,
+        false,
+        true,
+        true
+      ],
+      "expected_text": "a\ud83c\udf89b"
+    }
+  ]
+}
