@@ -47,6 +47,7 @@ use roam_data::link::WsConfig;
 use roam_data::reactor::{ChordReactor, ReactorConfig};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -893,6 +894,8 @@ fn build_server_router(
         identity,
         preferences,
     ));
+    router.allow_trusted_relay_peer(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    router.allow_trusted_relay_peer(IpAddr::V6(Ipv6Addr::LOCALHOST));
     let mut meta = router.web_base_meta();
     meta.fixture_fingerprint = Some(fixture_fp);
     router.set_web_base_meta(meta);
