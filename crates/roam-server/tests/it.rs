@@ -36,6 +36,8 @@ mod identity_auth;
 mod identity_fuzzer;
 #[path = "js_host.rs"]
 mod js_host;
+#[path = "loopback_proxy.rs"]
+mod loopback_proxy;
 #[path = "machine_daemon.rs"]
 mod machine_daemon;
 #[path = "machine_fuzzer.rs"]
