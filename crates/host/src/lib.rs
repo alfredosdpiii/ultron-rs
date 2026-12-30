@@ -48,7 +48,23 @@ pub const JOB_TEXT_BYTES: usize = 16 * 1024;
 pub const JOB_RETAINED_BYTES: usize = 4 * 1024 * 1024;
 pub const JOB_MAX_ACTIVE: usize = 32;
 pub const JOB_MAX_RETAINED: usize = 64;
+pub const JOB_STALL_ENV: &str = "ULTRON_JOB_STALL_SECS";
+pub const DEFAULT_JOB_STALL_SECS: f64 = 600.0;
 const JOB_MAX_WAIT_SECONDS: f64 = 3600.0;
+
+/// How long a running shell job may stay silent before emitting `job_stalled` (`ULTRON_JOB_STALL_SECS`).
+pub fn job_stall_from_env(value: Option<&str>) -> Option<Duration> {
+    let Some(trimmed) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Some(Duration::from_secs_f64(DEFAULT_JOB_STALL_SECS));
+    };
+    if jsrt::env::flag_off_or_no(Some(trimmed)) {
+        return None;
+    }
+    match trimmed.parse::<f64>() {
+        Ok(secs) if secs.is_finite() => (secs > 0.0).then(|| Duration::from_secs_f64(secs.min(MAX_TIMEOUT_SECONDS))),
+        _ => Some(Duration::from_secs_f64(DEFAULT_JOB_STALL_SECS)),
+    }
+}
 const MAX_TIMEOUT_SECONDS: f64 = 86_400.0;
 
 /// The before-write and before-shell guards (Loki). Every method is required so wrappers like [`sandboxed::SandboxGuard`]
@@ -145,8 +161,43 @@ impl JobEnd {
     }
 }
 
+/// A running job that produced no output for the configured stall window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobStalled {
+    pub record: JobRecord,
+    pub silent_secs: u64,
+    pub elapsed_secs: u64,
+    pub awaited: bool,
+}
+
+impl JobStalled {
+    /// The `job_stalled` event, unless a caller is actively waiting on this job.
+    pub fn event(&self) -> Option<Value> {
+        if self.awaited {
+            return None;
+        }
+        let mut event = json!({
+            "kind": "job_stalled",
+            "id": self.record.id,
+            "status": "running",
+            "summary": format!(
+                "no output for {}s (elapsed {}s); check or cancel if hung",
+                self.silent_secs, self.elapsed_secs
+            ),
+            "fetch": format!("await rlm.job(\"{}\")", self.record.id),
+            "lane": self.record.lane,
+        });
+        if let Some(root) = &self.record.root_id {
+            event["rootId"] = json!(root);
+        }
+        Some(event)
+    }
+}
+
 /// Sees every job end (not those stopped by the host's shutdown).
 pub type JobEnds = Arc<dyn Fn(JobEnd) + Send + Sync>;
+/// Sees every job stall notice while the job keeps running.
+pub type JobStalls = Arc<dyn Fn(JobStalled) + Send + Sync>;
 /// The usage root a job started by `lane` belongs to (`host.rootOf(caller)`): the root turn running on the root
 /// lane, or the root of the task that owns another lane.
 pub type RootOf = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -158,6 +209,8 @@ pub(crate) struct Shared {
     pub(crate) journal: Mutex<Option<Arc<dyn DocumentStore>>>,
     pub(crate) released: AtomicBool,
     pub(crate) ends: Mutex<Option<JobEnds>>,
+    pub(crate) stalls: Mutex<Option<JobStalls>>,
+    pub(crate) stall_after: Mutex<Option<Duration>>,
     pub(crate) roots: Mutex<Option<RootOf>>,
     /// What each lane's running cell wrote through checked writes ([`cell_writes`]).
     writes: cell_writes::CellWrites,
@@ -465,6 +518,8 @@ impl Host {
                 journal: Mutex::new(None),
                 released: AtomicBool::new(false),
                 ends: Mutex::new(None),
+                stalls: Mutex::new(None),
+                stall_after: Mutex::new(job_stall_from_env(std::env::var(JOB_STALL_ENV).ok().as_deref())),
                 roots: Mutex::new(None),
                 writes: cell_writes::CellWrites::default(),
             }),

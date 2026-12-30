@@ -45,6 +45,8 @@ impl Core {
             self.after_run.push(Input::Scheduled(message));
             return Ok(());
         }
-        self.prompt_with(message, None, true).map_err(|(error, _)| error)
+        self.prompt_with(message, None, true).map_err(|(error, _)| error)?;
+        self.events.on_new_root();
+        Ok(())
     }
 }

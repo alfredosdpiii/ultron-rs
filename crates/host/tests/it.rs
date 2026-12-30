@@ -22,6 +22,8 @@ mod cell;
 mod fixture;
 #[path = "guard_stats.rs"]
 mod guard_stats;
+#[path = "job_stalled.rs"]
+mod job_stalled;
 #[path = "journal.rs"]
 mod journal;
 #[path = "js_parity.rs"]

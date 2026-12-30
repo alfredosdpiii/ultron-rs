@@ -28,6 +28,8 @@ mod agents_children;
 mod async_events;
 #[path = "async_events_actor.rs"]
 mod async_events_actor;
+#[path = "async_events_fuzz.rs"]
+mod async_events_fuzz;
 #[path = "auto_compaction.rs"]
 mod auto_compaction;
 #[path = "auto_refine.rs"]

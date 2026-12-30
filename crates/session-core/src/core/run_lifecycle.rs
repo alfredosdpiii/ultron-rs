@@ -669,6 +669,9 @@ impl Core {
         self.branches.run_started();
         self.lane.stack.begin_turn();
         self.lane.stack.stats.touch();
+        if !continuation && prompt["role"] == "user" {
+            self.events.on_new_root();
+        }
         self.run = Some(Running {
             id: id.clone(),
             signal,

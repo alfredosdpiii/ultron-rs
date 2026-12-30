@@ -373,7 +373,10 @@ fn session_core_async_events_turn_budget_cost_cap_and_chain_cap_turn_reinvocatio
     assert_eq!(capped.fake.queued("main", "nextRun").len(), 1);
     assert_eq!(
         *capped.deliveries.lock().unwrap(),
-        ["run:", "nextRun:1 of 1 automatic runs used for turn:user-1"]
+        [
+            "run:",
+            "nextRun:1 of 1 automatic runs used for turn:user-1; send a message to continue or raise ULTRON_ASYNC_EVENTS_MAX_RUNS"
+        ]
     );
 }
 
@@ -461,7 +464,7 @@ fn session_core_async_events_aborted_roots_and_chain_budgets_survive_the_worker(
         *next.deliveries.lock().unwrap(),
         [
             "nextRun:the root turn was aborted",
-            "nextRun:1 of 1 automatic runs used for turn:user-1"
+            "nextRun:1 of 1 automatic runs used for turn:user-1; send a message to continue or raise ULTRON_ASYNC_EVENTS_MAX_RUNS"
         ]
     );
 }
@@ -500,8 +503,8 @@ fn session_core_async_events_off_disables_events() {
     assert!(async_events_enabled(Some("on")));
     assert!(!async_events_enabled(Some(" No ")));
     assert_eq!(max_event_runs_from_env(Some("3")), 3);
-    assert_eq!(max_event_runs_from_env(Some("x")), 16);
-    assert_eq!(max_event_runs_from_env(None), 16);
+    assert_eq!(max_event_runs_from_env(Some("x")), 256);
+    assert_eq!(max_event_runs_from_env(None), 256);
 }
 
 #[test]
@@ -549,7 +552,7 @@ fn session_core_async_events_main_lane_refusal_and_accept_refusal_surface_visibl
 {
     let accept_refused = setup(|_| {});
     accept_refused.fake.with("main", |state| {
-        state.refuse_accept = Some("provider auth missing".into())
+        state.refuse_accept = Some("provider auth missing".into());
     });
     accept_refused.dispatcher.publish(event("job-auth"));
     accept_refused.dispatcher.drain();

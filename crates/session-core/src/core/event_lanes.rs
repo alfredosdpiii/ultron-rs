@@ -186,6 +186,20 @@ pub(super) fn install(
             chains.to_value(),
         )]);
     }));
+    options.on_delivery = Some(Arc::new(|delivery: &crate::async_events::Delivery| {
+        if delivery.lane == MAIN_LANE
+            && delivery.mode == "nextRun"
+            && let Some(reason) = delivery.reason.as_deref()
+        {
+            let ids = delivery
+                .events
+                .iter()
+                .map(|event| format!("{}:{}", event.kind, event.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!("[async-events] main nextRun ({reason}): {ids}");
+        }
+    }));
     options.mask = Some(stack.mask());
     let reminders = stack.context_reminders.clone();
     options.note = Some(Arc::new(move |lane: &str, text: &str| {
@@ -206,6 +220,9 @@ pub(super) fn install(
             roots_children.usage_root_of_lane(lane, &roots_agents)
         }
     }));
+    stack
+        .host
+        .set_stall_after(host::job_stall_from_env((env.var)(host::JOB_STALL_ENV).as_deref()));
     let jobs = Arc::downgrade(&dispatcher);
     stack.host.on_job_end(Arc::new(move |end: host::JobEnd| {
         let (Some(dispatcher), Some(event)) = (jobs.upgrade(), end.event()) else {
@@ -219,6 +236,21 @@ pub(super) fn install(
             fetch: event["fetch"].as_str().unwrap_or_default().into(),
             lane: end.record.lane.clone(),
             root_id: end.record.root_id,
+        });
+    }));
+    let stalled_jobs = Arc::downgrade(&dispatcher);
+    stack.host.on_job_stalled(Arc::new(move |stalled: host::JobStalled| {
+        let (Some(dispatcher), Some(event)) = (stalled_jobs.upgrade(), stalled.event()) else {
+            return;
+        };
+        dispatcher.publish(RuntimeEvent {
+            kind: event["kind"].as_str().unwrap_or("job_stalled").into(),
+            id: stalled.record.id.clone(),
+            status: event["status"].as_str().unwrap_or("running").into(),
+            summary: event["summary"].as_str().unwrap_or_default().into(),
+            fetch: event["fetch"].as_str().unwrap_or_default().into(),
+            lane: stalled.record.lane.clone(),
+            root_id: stalled.record.root_id,
         });
     }));
     let (tool_roots_children, tool_roots_agents) = (children.clone(), stack.agents.clone());
@@ -294,6 +326,8 @@ impl Core {
         let answer = match call {
             LaneCall::Execution => LaneAnswer::Execution(if self.run.is_some() {
                 Execution::Run
+            } else if self.compacting.is_some() || self.turn_guard_checking() {
+                Execution::Other
             } else {
                 Execution::Idle
             }),

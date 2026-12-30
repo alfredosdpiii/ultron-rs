@@ -34,7 +34,7 @@ pub const ASYNC_EVENTS_ENV: &str = "ULTRON_ASYNC_EVENTS";
 
 pub const RUNTIME_EVENT_MESSAGE_TYPE: &str = "ultron-runtime-event";
 pub const DEFAULT_COALESCE: Duration = Duration::from_millis(500);
-pub const DEFAULT_MAX_EVENT_RUNS: usize = 16;
+pub const DEFAULT_MAX_EVENT_RUNS: usize = 256;
 /// How long a batch that could not be delivered (the lane was compacting, a steer failed) waits before it is tried
 /// again.
 pub const RETRY_AFTER: Duration = Duration::from_millis(1000);
@@ -290,6 +290,7 @@ enum Command {
         run_id: String,
         aborted: bool,
     },
+    ResetChainRuns,
     Drain(Sender<()>),
     Close,
 }
@@ -369,6 +370,11 @@ impl Dispatcher {
             run_id: run_id.into(),
             aborted,
         });
+    }
+
+    /// A fresh user or scheduled turn started: clear automatic-run chain counters while keeping aborted roots blocked.
+    pub fn on_new_root(&self) {
+        self.send(Command::ResetChainRuns);
     }
 
     /// Deliver now, bypassing the coalescing window (tests, shutdown); returns once delivered.
@@ -465,6 +471,12 @@ impl Worker {
         match received {
             Ok(Command::Publish(event)) => self.enqueue_pending(event),
             Ok(Command::RunEnded { lane, run_id, aborted }) => self.handle_run_ended(&lane, &run_id, aborted),
+            Ok(Command::ResetChainRuns) => {
+                if !self.chain_runs.is_empty() {
+                    self.chain_runs.clear();
+                    self.save_chains();
+                }
+            }
             Ok(Command::Drain(ack)) => {
                 let lanes: Vec<String> = self.pending.keys().cloned().collect();
                 for lane in lanes {
@@ -586,8 +598,8 @@ impl Worker {
             Execution::Run => return self.steer(lane, events),
             Execution::Idle => {}
         }
-        let message = self.message(lane, &events);
-        let reason = self.refusal(lane, &events);
+        let mut message = self.message(lane, &events);
+        let mut reason = self.refusal(lane, &events);
         if reason.is_none() {
             let root = chain_root(&events).unwrap_or_default();
             match self.lanes.accept(lane, &message, &root) {
@@ -598,9 +610,10 @@ impl Worker {
                     return;
                 }
                 Accepted::Busy => return self.steer(lane, events),
-                Accepted::Refused(_) => {}
+                Accepted::Refused(err) => reason = Some(err),
             }
         }
+        attach_refusal_notice(lane, &mut message, reason.as_deref());
         if self.lanes.next_run(lane, &message).is_ok() {
             self.delivered(lane, "nextRun", &events, reason);
         }
@@ -620,7 +633,9 @@ impl Worker {
         let runs = self.chain_runs.get(&root).copied().unwrap_or(0);
         let max = self.options.max_runs;
         if runs >= max {
-            return Some(format!("{runs} of {max} automatic runs used for {root}"));
+            return Some(format!(
+                "{runs} of {max} automatic runs used for {root}; send a message to continue or raise ULTRON_ASYNC_EVENTS_MAX_RUNS"
+            ));
         }
         self.options.refuse.as_ref().and_then(|refuse| refuse(&root))
     }
@@ -691,6 +706,20 @@ impl Worker {
             }
         }
     }
+}
+
+fn attach_refusal_notice(lane: &str, message: &mut Value, reason: Option<&str>) {
+    if lane != crate::storage_port::MAIN_LANE {
+        return;
+    }
+    let Some(why) = reason else {
+        return;
+    };
+    if let Some(details) = message.get_mut("details").and_then(Value::as_object_mut) {
+        details.insert("refusalReason".into(), Value::String(why.to_string()));
+    }
+    let text = message["content"].as_str().unwrap_or_default();
+    message["content"] = Value::String(format!("{text}\n[automatic wake paused: {why}]"));
 }
 
 /// The root a batch belongs to: the newest event's that names one.

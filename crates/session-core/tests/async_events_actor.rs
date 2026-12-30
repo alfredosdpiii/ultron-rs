@@ -4,7 +4,7 @@ use crate::p_session_support;
 
 use p_session_support::{Actor, Setup, actor, in_order, text, tool};
 use serde_json::{Value, json};
-use session_core::async_events::{Execution, RUNTIME_EVENT_MESSAGE_TYPE};
+use session_core::async_events::Execution;
 use session_core::core::event_lanes::{ASYNC_EVENTS_MAX_RUNS_ENV, LaneAnswer, LaneCall};
 use session_core::core::{Input, Op};
 use std::sync::Mutex;
@@ -25,17 +25,29 @@ fn query_execution(a: &Actor, timeout: Duration) -> Result<LaneAnswer, std::sync
     reply_rx.recv_timeout(timeout)
 }
 
+fn message_content(message: &Value) -> String {
+    match &message["content"] {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
 fn release_job_and_assert_wakes(a: &Actor, marker: &str, job_id: &str, expected_runs: usize, msg: &str) {
     std::fs::write(a.cwd.join(marker), b"go").unwrap();
     a.events.wait(&format!("runtime event containing {job_id}"), |events| {
         events
             .iter()
             .any(|e| {
-                e["type"] == "message_end"
-                    && e["message"]["customType"] == RUNTIME_EVENT_MESSAGE_TYPE
-                    && e["message"]["content"]
-                        .as_str()
-                        .is_some_and(|content| content.contains(job_id))
+                if e["type"] != "message_end" {
+                    return false;
+                }
+                let content = message_content(&e["message"]);
+                content.contains("<runtime_event ") && content.contains(job_id)
             })
             .then_some(())
     });
@@ -165,10 +177,10 @@ fn session_core_async_events_waits_for_turn_guard_instead_of_cancelling_checks()
 
     wait_for_activity_ticks(&a, 4);
     std::fs::write(a.cwd.join("check-go"), b"go").unwrap();
-    a.events.wait("turn-end checks nudge emitted", |events| {
+    a.events.wait("turn-end checks failed nudge emitted", |events| {
         events
             .iter()
-            .any(|e| e["type"] == "message_end" && e["message"]["details"]["guard"] == "turn-end checks")
+            .any(|e| e["type"] == "message_end" && e["message"]["details"]["guard"] == "turn-end checks failed")
             .then_some(())
     });
 }
@@ -229,17 +241,15 @@ fn session_core_async_events_waits_for_compaction_instead_of_dropping_wake() {
         .expect("compaction should succeed");
 
     a.events.wait_count("run_end", 3);
-    let wake_events: Vec<Value> = a
+    let wake_texts: Vec<String> = a
         .events("message_end")
         .into_iter()
-        .map(|e| e["message"].clone())
-        .filter(|m| m["customType"] == RUNTIME_EVENT_MESSAGE_TYPE)
+        .map(|e| message_content(&e["message"]))
+        .filter(|content| content.contains("<runtime_event "))
         .collect();
     assert!(
-        wake_events
-            .iter()
-            .any(|m| m["content"].as_str().is_some_and(|c| c.contains("during-compact"))),
-        "job completed during compaction should wake the root once compaction ends: {wake_events:?}"
+        wake_texts.iter().any(|content| content.contains("during-compact")),
+        "job completed during compaction should wake the root once compaction ends: {wake_texts:?}"
     );
 }
 
@@ -264,24 +274,18 @@ fn session_core_async_events_hung_background_job_emits_job_stalled_wake() {
     a.events.wait_count("run_end", 1);
 
     let deadline = Instant::now() + Duration::from_secs(4);
-    let stalled_msg = a.events.wait("job_stalled runtime event or 4s deadline", |events| {
-        if let Some(msg) = events
+    let stalled_body = a.events.wait("job_stalled runtime event or 4s deadline", |events| {
+        if let Some(content) = events
             .iter()
             .filter(|e| e["type"] == "message_end")
-            .map(|e| e["message"].clone())
-            .find(|m| {
-                m["customType"] == RUNTIME_EVENT_MESSAGE_TYPE
-                    && m["content"]
-                        .as_str()
-                        .is_some_and(|c| c.contains("kind=\"job_stalled\""))
-            })
+            .map(|e| message_content(&e["message"]))
+            .find(|content| content.contains("<runtime_event ") && content.contains("kind=\"job_stalled\""))
         {
-            return Some(Some(msg));
+            return Some(Some(content));
         }
         (Instant::now() >= deadline).then_some(None)
     });
-    let msg = stalled_msg.expect("hung background job must emit a job_stalled runtime event");
-    let body = msg["content"].as_str().unwrap_or_default();
+    let body = stalled_body.expect("hung background job must emit a job_stalled runtime event");
     assert!(
         body.contains("status=\"running\"") && body.contains("no output for"),
         "job_stalled event should report running status and silence duration: {body}"

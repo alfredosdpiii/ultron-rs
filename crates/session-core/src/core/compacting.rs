@@ -299,6 +299,9 @@ impl Core {
     fn while_compacting(&mut self, input: Input) {
         match input {
             Input::Op(op, reply) => self.while_compacting_op(op, reply),
+            Input::EventLane(event_lanes::LaneCall::Execution, reply) => {
+                self.event_lane(event_lanes::LaneCall::Execution, reply);
+            }
             Input::ActivityTick => self.report_activity(),
             Input::MemoryKept(outcome) => self.memory_kept(outcome),
             close @ (Input::Close(_) | Input::HandOver(_)) => {

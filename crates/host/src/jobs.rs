@@ -6,7 +6,7 @@ use crate::shell;
 use crate::text::{Decoder, clean, tail_bytes};
 use crate::{
     CommandEnv, Host, JOB_MAX_ACTIVE, JOB_MAX_RETAINED, JOB_RETAINED_BYTES, JOB_TEXT_BYTES, JobEnd, JobEnds,
-    PARENT_TOKEN_ENV, RootOf, Shared, command_env, safe_integer, sandboxed_argv,
+    JobStalled, JobStalls, PARENT_TOKEN_ENV, RootOf, Shared, command_env, safe_integer, sandboxed_argv,
 };
 use jsrt::sync;
 use kernel::Signal;
@@ -279,6 +279,16 @@ impl Host {
         *sync::lock(&self.shared.ends) = Some(ends);
     }
 
+    /// Who hears when a running job stays silent for the stall window.
+    pub fn on_job_stalled(&self, stalls: JobStalls) {
+        *sync::lock(&self.shared.stalls) = Some(stalls);
+    }
+
+    /// Override the output-silence window before `job_stalled` fires (`None` disables stall notices).
+    pub fn set_stall_after(&self, stall_after: Option<Duration>) {
+        *sync::lock(&self.shared.stall_after) = stall_after;
+    }
+
     /// Where a new job's usage root comes from (`host.rootOf(caller)`).
     pub fn set_roots(&self, roots: RootOf) {
         *sync::lock(&self.shared.roots) = Some(roots);
@@ -519,9 +529,9 @@ impl Digest {
         }
     }
 
-    fn text(&mut self, job: &Job, text: &str) {
+    fn text(&mut self, job: &Job, text: &str) -> bool {
         if text.is_empty() {
-            return;
+            return false;
         }
         let mut record = sync::lock(&job.record);
         record.output_bytes += text.len();
@@ -535,21 +545,24 @@ impl Digest {
         }
         let tail = format!("{}{text}", record.tail);
         record.tail = tail_bytes(&tail, JOB_TEXT_BYTES / 2).to_owned();
+        true
     }
 
-    /// Reads every raw byte written so far.
-    fn pump(&mut self, job: &Job, raw: &mut Option<File>) {
+    /// Reads every raw byte written so far; returns whether `output_bytes` grew.
+    fn pump(&mut self, job: &Job, raw: &mut Option<File>) -> bool {
         let Some(file) = raw.as_mut() else {
-            return;
+            return false;
         };
+        let mut grew = false;
         let mut buffer = vec![0u8; 64 * 1024];
         while let Ok(read) = file.read(&mut buffer) {
             if read == 0 {
                 break;
             }
             let text = clean(&self.decoder.decode(&buffer[..read], true));
-            self.text(job, &text);
+            grew |= self.text(job, &text);
         }
+        grew
     }
 
     fn finish(&mut self, job: &Job) {
@@ -652,6 +665,33 @@ fn settle_job_record(job: &Job, own: bool, stopped: Option<Status>, code: Option
     }
 }
 
+fn maybe_emit_stalled(
+    job: &Job,
+    shared: &Shared,
+    started_at: u64,
+    last_output_at: Instant,
+    last_stalled_at: &mut Instant,
+) {
+    let Some(stall_after) = *sync::lock(&shared.stall_after) else {
+        return;
+    };
+    let now = Instant::now();
+    if now.saturating_duration_since(last_output_at) < stall_after
+        || now.saturating_duration_since(*last_stalled_at) < stall_after
+    {
+        return;
+    }
+    *last_stalled_at = now;
+    if let Some(stalls) = sync::lock(&shared.stalls).clone() {
+        stalls(JobStalled {
+            record: job_record(job, false),
+            silent_secs: now.saturating_duration_since(last_output_at).as_secs(),
+            elapsed_secs: (jsrt::date::now_ms() as u64).saturating_sub(started_at) / 1000,
+            awaited: job.waiters.load(Ordering::SeqCst) > 0,
+        });
+    }
+}
+
 /// Follows a job until it ends: its own child (`child`), or a keeper started by an earlier worker (`None`), whose
 /// end is its exit file or, without one, its process going away (`lost`). Stops the process group on cancel or
 /// timeout. Returns without settling the job when the host released its jobs.
@@ -668,9 +708,16 @@ fn follow(job: &Arc<Job>, child: Option<std::process::Child>, shared: &Shared) {
         .map(|seconds| started_at.saturating_add((seconds * 1000.0) as u64));
     let process = *sync::lock(&job.process);
     let mut stopped: Option<Status> = None;
+    let follow_started = Instant::now();
+    let mut last_output_at = follow_started;
+    let mut last_stalled_at = follow_started;
     let ended = loop {
         let ended = poll_job_end(job, own, process);
-        digest.pump(job, &mut raw);
+        if digest.pump(job, &mut raw) {
+            let now = Instant::now();
+            last_output_at = now;
+            last_stalled_at = now;
+        }
         if let Some(ended) = ended {
             break ended;
         }
@@ -680,6 +727,9 @@ fn follow(job: &Arc<Job>, child: Option<std::process::Child>, shared: &Shared) {
         }
         if stopped.is_none() {
             stopped = check_stop_condition(job, deadline, process);
+        }
+        if stopped.is_none() {
+            maybe_emit_stalled(job, shared, started_at, last_output_at, &mut last_stalled_at);
         }
         wait_for_poll(job);
     };
