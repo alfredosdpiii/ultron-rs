@@ -6,8 +6,8 @@
 
 use serde_json::{Value, json};
 use session_core::async_events::{
-    Accepted, Cancelled, Chains, Delivery, Dispatcher, DispatcherOptions, EventLanes, Execution,
-    RUNTIME_EVENT_MESSAGE_TYPE, RuntimeEvent, async_events_enabled, default_mask, max_event_runs_from_env,
+    Accepted, Cancelled, Chains, DEFAULT_MAX_EVENT_RUNS, Delivery, Dispatcher, DispatcherOptions, EventLanes,
+    Execution, RUNTIME_EVENT_MESSAGE_TYPE, RuntimeEvent, async_events_enabled, default_mask, max_event_runs_from_env,
     runtime_event_text,
 };
 use std::collections::HashMap;
@@ -27,6 +27,7 @@ struct LaneState {
     next: usize,
     /// The lane runs another operation (a compaction, a navigation): events wait and are retried.
     other: bool,
+    refuse_accept: Option<String>,
 }
 
 #[derive(Default)]
@@ -80,12 +81,16 @@ impl Fake {
     }
 
     fn queued(&self, lane: &str, kind: &str) -> Vec<String> {
+        self.queued_messages(lane, kind).iter().map(text).collect()
+    }
+
+    fn queued_messages(&self, lane: &str, kind: &str) -> Vec<Value> {
         self.with(lane, |state| {
             state
                 .inbox
                 .iter()
                 .filter(|(_, k, _)| *k == kind)
-                .map(|(_, _, m)| text(m))
+                .map(|(_, _, m)| m.clone())
                 .collect()
         })
     }
@@ -121,6 +126,9 @@ impl EventLanes for Fake {
     }
 
     fn accept(&self, lane: &str, message: &Value, root: &str) -> Accepted {
+        if let Some(reason) = self.with(lane, |state| state.refuse_accept.clone()) {
+            return Accepted::Refused(reason);
+        }
         if self.with(lane, |state| state.current.is_some()) {
             return Accepted::Busy;
         }
@@ -512,4 +520,95 @@ fn session_core_async_events_the_event_text_is_one_bounded_escaped_line_per_comp
     let xs = &line[head.len()..line.len() - tail.len()];
     assert!(!xs.is_empty() && xs.chars().all(|c| c == 'x'), "{line}");
     assert!(line.chars().count() < 400);
+}
+
+#[test]
+fn session_core_async_events_default_max_runs_is_256_and_allows_more_than_16_sequential_wakes() {
+    assert_eq!(DEFAULT_MAX_EVENT_RUNS, 256, "default chain wake cap should be 256");
+    assert_eq!(max_event_runs_from_env(None), 256, "unset env should default to 256");
+    assert_eq!(
+        max_event_runs_from_env(Some("x")),
+        256,
+        "invalid env should default to 256"
+    );
+    let s = setup(|_| {});
+    for i in 1..=17 {
+        s.dispatcher.publish(event(&format!("job-{i}")));
+        s.dispatcher.drain();
+        assert_eq!(
+            s.fake.runs("main").len(),
+            i,
+            "wake {i} should start an automatic run under the default cap"
+        );
+        s.fake.end("main", false, &s.dispatcher);
+    }
+}
+
+#[test]
+fn session_core_async_events_main_lane_refusal_and_accept_refusal_surface_visible_reason_while_child_lane_stays_quiet()
+{
+    let accept_refused = setup(|_| {});
+    accept_refused.fake.with("main", |state| {
+        state.refuse_accept = Some("provider auth missing".into())
+    });
+    accept_refused.dispatcher.publish(event("job-auth"));
+    accept_refused.dispatcher.drain();
+    let msgs = accept_refused.fake.queued_messages("main", "nextRun");
+    assert_eq!(msgs.len(), 1, "refused accept should fall back to nextRun");
+    assert_eq!(
+        msgs[0]["details"]["refusalReason"],
+        json!("provider auth missing"),
+        "details.refusalReason should preserve Accepted::Refused error"
+    );
+    assert!(
+        text(&msgs[0]).contains("\n[automatic wake paused: provider auth missing]"),
+        "main nextRun content should append visible wake-paused notice: {}",
+        text(&msgs[0])
+    );
+    assert_eq!(
+        *accept_refused.deliveries.lock().unwrap(),
+        ["nextRun:provider auth missing"],
+        "on_delivery should receive Accepted::Refused reason"
+    );
+
+    let capped = setup(|options| options.max_runs = 1);
+    capped.dispatcher.publish(event("job-1"));
+    capped.dispatcher.drain();
+    capped.fake.end("main", false, &capped.dispatcher);
+    capped.dispatcher.publish(event("job-2"));
+    capped.dispatcher.drain();
+    let expected_reason =
+        "1 of 1 automatic runs used for turn:user-1; send a message to continue or raise ULTRON_ASYNC_EVENTS_MAX_RUNS";
+    let capped_msgs = capped.fake.queued_messages("main", "nextRun");
+    assert_eq!(capped_msgs.len(), 1, "capped wake should land in nextRun");
+    assert_eq!(
+        capped_msgs[0]["details"]["refusalReason"],
+        json!(expected_reason),
+        "capped main nextRun should record actionable refusalReason"
+    );
+    assert!(
+        text(&capped_msgs[0]).contains(&format!("\n[automatic wake paused: {expected_reason}]")),
+        "capped main nextRun content should show actionable wake-paused notice: {}",
+        text(&capped_msgs[0])
+    );
+
+    let child = setup(|_| {});
+    let child_lane = "ultron.rlm-child.t1";
+    child.dispatcher.publish(RuntimeEvent {
+        lane: child_lane.into(),
+        ..event("job-child")
+    });
+    child.dispatcher.drain();
+    let child_msgs = child.fake.queued_messages(child_lane, "nextRun");
+    assert_eq!(child_msgs.len(), 1, "child lane completion should land in nextRun");
+    assert!(
+        child_msgs[0]["details"].get("refusalReason").is_none(),
+        "child lane nextRun must not attach main-lane refusalReason: {}",
+        child_msgs[0]
+    );
+    assert!(
+        !text(&child_msgs[0]).contains("[automatic wake paused:"),
+        "child lane nextRun must not append wake-paused banner: {}",
+        text(&child_msgs[0])
+    );
 }

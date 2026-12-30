@@ -26,6 +26,8 @@ mod agent_hub_ops;
 mod agents_children;
 #[path = "async_events.rs"]
 mod async_events;
+#[path = "async_events_actor.rs"]
+mod async_events_actor;
 #[path = "auto_compaction.rs"]
 mod auto_compaction;
 #[path = "auto_refine.rs"]
