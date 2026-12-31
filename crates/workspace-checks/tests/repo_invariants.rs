@@ -298,3 +298,77 @@ fn no_tmp_literal_in_prod_src() {
         hits.join("\n")
     );
 }
+
+#[test]
+fn no_legacy_roam_references_in_repo() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output = std::process::Command::new("git")
+        .args(["ls-files", "-z"])
+        .current_dir(&root)
+        .output()
+        .expect("git ls-files -z");
+    assert!(
+        output.status.success(),
+        "git ls-files failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let forbidden_tokens: [&str; 10] = [
+        concat!("pi", "-roam"),
+        concat!("pi", "_roam"),
+        concat!("pi", ".roam"),
+        concat!("pi", " roam"),
+        concat!("pi", "roam"),
+        concat!("/_", "p4/"),
+        concat!("/_", "p4\""),
+        concat!("/_", "p4'"),
+        concat!("/_", "p4)"),
+        concat!("/_", "p4\\"),
+    ];
+    let forbidden_path_tokens: [&str; 5] = [
+        concat!("pi", "-roam"),
+        concat!("pi", "_roam"),
+        concat!("pi", ".roam"),
+        concat!("pi", " roam"),
+        concat!("pi", "roam"),
+    ];
+
+    let mut hits = Vec::new();
+    for raw in output.stdout.split(|&b| b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let rel = String::from_utf8_lossy(raw);
+        let file_name = Path::new(rel.as_ref())
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if file_name == "Cargo.lock" || file_name == "pnpm-lock.yaml" {
+            continue;
+        }
+        let rel_lower = rel.to_ascii_lowercase();
+        if forbidden_path_tokens.iter().any(|tok| rel_lower.contains(tok)) {
+            hits.push(format!("{rel}:0: forbidden legacy roam path"));
+        }
+        let full = root.join(rel.as_ref());
+        let Ok(bytes) = fs::read(&full) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        for (idx, line) in text.lines().enumerate() {
+            let lower = line.to_ascii_lowercase();
+            if forbidden_tokens.iter().any(|tok| lower.contains(tok)) {
+                hits.push(format!("{rel}:{}: {}", idx + 1, line.trim()));
+            }
+        }
+    }
+    hits.sort();
+    assert!(
+        hits.is_empty(),
+        "legacy roam brand or route references found ({} hits, showing up to 40):\n{}",
+        hits.len(),
+        hits.iter().take(40).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
