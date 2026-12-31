@@ -1,6 +1,6 @@
 //! PR-24 integration tests: fake-clock transition table, live real-surface multi-process E2E
 //! (20 concurrent opens, idle stop, crash-loop -> Exhausted -> explicit retry -> incompatible gen -> stop --wait 2 -> zero orphans),
-//! authenticated HTTP routes (`/_pi-roam/workers/*` + `/_p4/workers/*`), and cold-worker handshake perf benchmark.
+//! authenticated HTTP routes (`/_ultron-roam/workers/*` + `/_ultron-roam/workers/*`), and cold-worker handshake perf benchmark.
 
 use roam_core::SessionId;
 use roam_core::worker::{
@@ -416,10 +416,10 @@ async fn worker_http_routes_auth_and_p4_mirror() {
     let server = BootedServer::boot(cfg).await.expect("boot server");
     let port = server.port();
 
-    // Unauthenticated requests are rejected with 401 on both /_pi-roam and /_p4.
+    // Unauthenticated requests are rejected with 401 on both /_ultron-roam and /_ultron-roam.
     let (s1, _) = worker_http(port, "GET", WORKERS_STATUS_PATH, None, None).await;
     assert_eq!(s1, 401);
-    let (s2, _) = worker_http(port, "GET", "/_p4/workers/status", None, None).await;
+    let (s2, _) = worker_http(port, "GET", "/_ultron-roam/workers/status", None, None).await;
     assert_eq!(s2, 401);
 
     let now = wall_now_ms();
@@ -442,8 +442,8 @@ async fn worker_http_routes_auth_and_p4_mirror() {
     let pid = body_ensure["lease"]["pid"].as_u64().expect("pid") as u32;
     assert!(is_pid_alive(pid));
 
-    // Mirror under /_p4/workers/status returns the live worker.
-    let (st_status, body_status) = worker_http(port, "GET", "/_p4/workers/status", Some(&token), None).await;
+    // Mirror under /_ultron-roam/workers/status returns the live worker.
+    let (st_status, body_status) = worker_http(port, "GET", "/_ultron-roam/workers/status", Some(&token), None).await;
     assert_eq!(st_status, 200);
     let workers = body_status["workers"].as_array().expect("workers array");
     assert_eq!(workers.len(), 1);

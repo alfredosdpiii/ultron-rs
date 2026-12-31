@@ -39,7 +39,7 @@ pub fn thing_side_of(home: RoleAnswer, thing_rows: &[RoleRowView]) -> ThingSide 
     ThingSide { home, thing_none }
 }
 
-/// Computes the caller's role on a thing, matching Pi Roam `d5c6ac06` `thing-rung.ts`.
+/// Computes the caller's role on a thing, matching Ultron Roam `d5c6ac06` `thing-rung.ts`.
 pub fn thing_role(side: &ThingSide, opened: OpenedThrough<'_>) -> RoleAnswer {
     match opened {
         OpenedThrough::Home => side.home.clone(),

@@ -1,4 +1,4 @@
-//! Typed builders for versioned Pi Roam import/migration fixtures and directory digests.
+//! Typed builders for versioned Ultron Roam import/migration fixtures and directory digests.
 
 pub mod builders;
 
@@ -8,7 +8,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Pre-reset Pi Roam build commit pin supported by the v1 importer.
+/// Pre-reset Ultron Roam build commit pin supported by the v1 importer.
 pub const PRE_RESET_BUILD_PIN: &str = "4b44326bab";
 /// Chord store schema version written by the last pre-reset build.
 pub const PRE_RESET_STORE_SCHEMA: u32 = 3;

@@ -16,7 +16,7 @@ pub const INSTALLABLE_HEAD: &[&str] = &[
     r#"<meta name="color-scheme" content="light dark">"#,
     r##"<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fcfcfc">"##,
     r##"<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1b1b1b">"##,
-    r#"<meta name="apple-mobile-web-app-title" content="Pi Roam">"#,
+    r#"<meta name="apple-mobile-web-app-title" content="Ultron Roam">"#,
     r#"<meta name="mobile-web-app-capable" content="yes">"#,
     r#"<meta name="apple-mobile-web-app-capable" content="yes">"#,
 ];

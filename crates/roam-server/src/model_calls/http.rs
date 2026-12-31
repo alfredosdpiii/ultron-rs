@@ -11,13 +11,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub const MODEL_CALLS_MODELS_PATH: &str = "/_pi-roam/model-calls/models";
-pub const MODEL_CALLS_MODELS_TOGGLE_PATH: &str = "/_pi-roam/model-calls/models/toggle";
-pub const MODEL_CALLS_IMAGE_GEN_PATH: &str = "/_pi-roam/model-calls/image-gen";
-pub const MODEL_CALLS_CLASSIFY_PATH: &str = "/_pi-roam/model-calls/classify";
-pub const MODEL_CALLS_RECORDS_PATH: &str = "/_pi-roam/model-calls/records";
-pub const MODEL_CALLS_BLOBS_PATH: &str = "/_pi-roam/model-calls/blobs";
-pub const MODEL_CALLS_CANCEL_PATH: &str = "/_pi-roam/model-calls/cancel";
+pub const MODEL_CALLS_MODELS_PATH: &str = "/_ultron-roam/model-calls/models";
+pub const MODEL_CALLS_MODELS_TOGGLE_PATH: &str = "/_ultron-roam/model-calls/models/toggle";
+pub const MODEL_CALLS_IMAGE_GEN_PATH: &str = "/_ultron-roam/model-calls/image-gen";
+pub const MODEL_CALLS_CLASSIFY_PATH: &str = "/_ultron-roam/model-calls/classify";
+pub const MODEL_CALLS_RECORDS_PATH: &str = "/_ultron-roam/model-calls/records";
+pub const MODEL_CALLS_BLOBS_PATH: &str = "/_ultron-roam/model-calls/blobs";
+pub const MODEL_CALLS_CANCEL_PATH: &str = "/_ultron-roam/model-calls/cancel";
 
 type AsyncEndpointFn =
     fn(Arc<ModelCallService>, AdmittedHttpRequest) -> Pin<Box<dyn Future<Output = RoamHttpResponse> + Send>>;

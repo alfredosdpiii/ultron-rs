@@ -1,5 +1,5 @@
 //! Search indexing jobs, authorized global search, agent-local earlier-message retrieval, and
-//! HTTP routes (`/_pi-roam/search/*`, `/_pi-roam/context/*`, mirrored under `/_p4/*`).
+//! HTTP routes (`/_ultron-roam/search/*`, `/_ultron-roam/context/*`.
 
 mod routes;
 mod service;

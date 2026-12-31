@@ -87,14 +87,14 @@ impl BuiltInServerRuntimeFacet for ModelToolsServerFacet {
         Ok(Offers {
             contracts,
             routes: vec![
-                "GET /_pi-roam/model-calls/models".to_owned(),
-                "POST /_pi-roam/model-calls/models".to_owned(),
-                "POST /_pi-roam/model-calls/models/toggle".to_owned(),
-                "POST /_pi-roam/model-calls/image-gen".to_owned(),
-                "POST /_pi-roam/model-calls/classify".to_owned(),
-                "GET /_pi-roam/model-calls/records".to_owned(),
-                "GET /_pi-roam/model-calls/blobs".to_owned(),
-                "POST /_pi-roam/model-calls/cancel".to_owned(),
+                "GET /_ultron-roam/model-calls/models".to_owned(),
+                "POST /_ultron-roam/model-calls/models".to_owned(),
+                "POST /_ultron-roam/model-calls/models/toggle".to_owned(),
+                "POST /_ultron-roam/model-calls/image-gen".to_owned(),
+                "POST /_ultron-roam/model-calls/classify".to_owned(),
+                "GET /_ultron-roam/model-calls/records".to_owned(),
+                "GET /_ultron-roam/model-calls/blobs".to_owned(),
+                "POST /_ultron-roam/model-calls/cancel".to_owned(),
             ],
             registries: vec!["model-tools".to_owned()],
         })

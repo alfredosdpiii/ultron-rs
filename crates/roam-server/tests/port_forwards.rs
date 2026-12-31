@@ -286,10 +286,10 @@ fn headers_strip_roam_credentials_hop_by_hop_and_rewrite_redirects() {
         ("X-Roam-Sign-In".to_owned(), "si-123".to_owned()),
         ("X-Roam-Forward-Grant".to_owned(), "grant-secret".to_owned()),
         ("X-Roam-Custom".to_owned(), "custom-secret".to_owned()),
-        ("X-Pi-Roam-Device".to_owned(), "device-token".to_owned()),
+        ("X-Ultron-Roam-Device".to_owned(), "device-token".to_owned()),
         (
             "Cookie".to_owned(),
-            "roam_session=secret1; pi_roam_sid=secret2; app_theme=dark".to_owned(),
+            "roam_session=secret1; ultron_roam_sid=secret2; app_theme=dark".to_owned(),
         ),
         ("Connection".to_owned(), "keep-alive, x-custom-hop".to_owned()),
         ("Keep-Alive".to_owned(), "timeout=5".to_owned()),
@@ -325,7 +325,7 @@ fn headers_strip_roam_credentials_hop_by_hop_and_rewrite_redirects() {
         "x-roam-sign-in",
         "x-roam-forward-grant",
         "x-roam-custom",
-        "x-pi-roam-device",
+        "x-ultron-roam-device",
         "keep-alive",
         "x-custom-hop",
         "te",
@@ -341,14 +341,14 @@ fn headers_strip_roam_credentials_hop_by_hop_and_rewrite_redirects() {
     assert!(sanitized_ws.iter().any(|(k, v)| k == "Connection" && v == "Upgrade"));
 
     assert_eq!(
-        sanitize_upstream_target("/app", Some("pi-roam-token=secret&tab=2")),
+        sanitize_upstream_target("/app", Some("ultron-roam-token=secret&tab=2")),
         "/app?tab=2"
     );
 
     let upstream_resp = vec![
         (
             "Location".to_owned(),
-            "http://127.0.0.1:5173/login?pi-roam-token=leak&next=home".to_owned(),
+            "http://127.0.0.1:5173/login?ultron-roam-token=leak&next=home".to_owned(),
         ),
         ("Keep-Alive".to_owned(), "timeout=5".to_owned()),
         ("Transfer-Encoding".to_owned(), "chunked".to_owned()),
@@ -642,7 +642,7 @@ async fn live_private_forward_http_stream_ws_echo_and_immediate_revoke() {
     let (status, head, body) = send_raw_http(
         &fwd.public_addr,
         &format!(
-            "GET /hello?pi-roam-token={owner_token}&ok=1 HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {owner_token}\r\nCookie: roam_session=supersecret; app_cookie=keep\r\n\r\n",
+            "GET /hello?ultron-roam-token={owner_token}&ok=1 HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {owner_token}\r\nCookie: roam_session=supersecret; app_cookie=keep\r\n\r\n",
             fwd.public_addr
         ),
     )
@@ -653,7 +653,7 @@ async fn live_private_forward_http_stream_ws_echo_and_immediate_revoke() {
 
     let mut ws = TcpStream::connect(&fwd.public_addr).await.expect("connect ws");
     let ws_req = format!(
-        "GET /ws HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: roam.token.{owner_token}, echo\r\nAuthorization: Bearer {owner_token}\r\nCookie: pi_roam_session=secret\r\n\r\n",
+        "GET /ws HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: roam.token.{owner_token}, echo\r\nAuthorization: Bearer {owner_token}\r\nCookie: ultron_roam_session=secret\r\n\r\n",
         fwd.public_addr
     );
     ws.write_all(ws_req.as_bytes()).await.expect("write ws handshake");
@@ -690,8 +690,8 @@ async fn live_private_forward_http_stream_ws_echo_and_immediate_revoke() {
             );
             assert!(!lower.contains("roam_session"), "roam_session cookie leaked: {raw}");
             assert!(
-                !lower.contains("pi_roam_session"),
-                "pi_roam_session cookie leaked: {raw}"
+                !lower.contains("ultron_roam_session"),
+                "ultron_roam_session cookie leaked: {raw}"
             );
             assert!(!lower.contains("roam.token."), "roam.token subprotocol leaked: {raw}");
         }
@@ -771,7 +771,7 @@ async fn live_proxy_strips_forward_grant_roam_headers_and_pi_token_subprotocols(
     let (status, _head, body) = send_raw_http(
         &fwd.public_addr,
         &format!(
-            "GET /check?pi-roam-token={owner_token}&keep=yes HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {owner_token}\r\nX-Roam-Forward-Grant: grant-leak-val\r\nX-Roam-Custom: custom-leak-val\r\nX-Pi-Roam-Extra: pi-roam-leak-val\r\nCookie: roam_session=sess-leak-val; app_cookie=keep\r\n\r\n",
+            "GET /check?ultron-roam-token={owner_token}&keep=yes HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {owner_token}\r\nX-Roam-Forward-Grant: grant-leak-val\r\nX-Roam-Custom: custom-leak-val\r\nX-Ultron-Roam-Extra: ultron-roam-leak-val\r\nCookie: roam_session=sess-leak-val; app_cookie=keep\r\n\r\n",
             fwd.public_addr
         ),
     )
@@ -798,13 +798,13 @@ async fn live_proxy_strips_forward_grant_roam_headers_and_pi_token_subprotocols(
         "authorization:",
         "x-roam-forward-grant:",
         "x-roam-custom:",
-        "x-pi-roam-extra:",
+        "x-ultron-roam-extra:",
         "roam_session",
         "grant-leak-val",
         "custom-leak-val",
-        "pi-roam-leak-val",
+        "ultron-roam-leak-val",
         "sess-leak-val",
-        "pi-roam-token",
+        "ultron-roam-token",
     ] {
         assert!(
             !http_lower.contains(leaked),
@@ -888,7 +888,7 @@ async fn booted_server_port_routes_enforce_auth_on_both_prefixes() {
         .expect("redeem")
         .token;
 
-    for prefix in ["/_pi-roam", "/_p4"] {
+    for prefix in ["/_ultron-roam", "/_ultron-roam"] {
         let list_path = format!("{prefix}/ports/list");
         let (unauth_status, _, _) =
             send_raw_http(&addr, &format!("GET {list_path} HTTP/1.1\r\nHost: {addr}\r\n\r\n")).await;

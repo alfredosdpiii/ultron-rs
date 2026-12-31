@@ -589,7 +589,7 @@ async fn harness_http_ws_live_streaming_and_100_turn_latency_p95_under_100ms() {
         }
     });
 
-    // Connect a real RFC 6455 WebSocket client to `/_pi-roam/harness/ws?sessionId=bench-sess`.
+    // Connect a real RFC 6455 WebSocket client to `/_ultron-roam/harness/ws?sessionId=bench-sess`.
     let mut ws_stream = TcpStream::connect(addr).await.expect("ws connect");
     let _ = ws_stream.set_nodelay(true);
     let hs_req = format!(
@@ -678,11 +678,11 @@ async fn harness_http_ws_live_streaming_and_100_turn_latency_p95_under_100ms() {
     );
     assert!(p95 <= 100.0, "p95 latency {p95:.2}ms exceeded 100.0ms cap");
 
-    // Verify mirrored `/_p4/harness/state` route responds identically.
+    // Verify mirrored `/_ultron-roam/harness/state` route responds identically.
     let mut s = TcpStream::connect(addr).await.expect("connect");
     let get_req = format!(
         "GET {}?sessionId=bench-sess HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
-        HARNESS_STATE_PATH.replace("/_pi-roam/", "/_p4/"),
+        HARNESS_STATE_PATH.to_owned(),
         addr.port(),
         issued.token
     );
@@ -692,7 +692,7 @@ async fn harness_http_ws_live_streaming_and_100_turn_latency_p95_under_100ms() {
     let text = String::from_utf8_lossy(&raw);
     assert!(
         text.starts_with("HTTP/1.1 200 OK"),
-        "unexpected /_p4 mirror response: {text}"
+        "unexpected /_ultron-roam mirror response: {text}"
     );
 
     ws_reader_task.abort();

@@ -49,7 +49,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -131,7 +131,7 @@ Verified end-to-end across two viewers.
 		assert.equal(sha256Hex(dlBytes), fixtureDigest, `${label}: downloaded SHA-256 mismatch`);
 
 		const scope1 = await page1.evaluate(() => window.__ROAM_FILE_SCOPE__);
-		const startRes = await fetch(`${baseUrl}/_pi-roam/files/uploads/start`, {
+		const startRes = await fetch(`${baseUrl}/_ultron-roam/files/uploads/start`, {
 			method: "POST",
 			headers: { ...scopeHeaders(scope1), "Content-Type": "application/json" },
 			body: JSON.stringify({
@@ -144,7 +144,7 @@ Verified end-to-end across two viewers.
 		assert.equal(startRes.status, 201);
 		const started = await startRes.json();
 		const chunkRes = await fetch(
-			`${baseUrl}/_pi-roam/files/uploads/chunk?uploadId=${encodeURIComponent(started.uploadId)}&offset=0`,
+			`${baseUrl}/_ultron-roam/files/uploads/chunk?uploadId=${encodeURIComponent(started.uploadId)}&offset=0`,
 			{
 				method: "POST",
 				headers: scopeHeaders(scope1),
@@ -153,11 +153,11 @@ Verified end-to-end across two viewers.
 		);
 		assert.equal(chunkRes.status, 200);
 		const cancelRes = await fetch(
-			`${baseUrl}/_pi-roam/files/uploads/cancel?uploadId=${encodeURIComponent(started.uploadId)}`,
+			`${baseUrl}/_ultron-roam/files/uploads/cancel?uploadId=${encodeURIComponent(started.uploadId)}`,
 			{ method: "POST", headers: scopeHeaders(scope1) },
 		);
 		assert.equal(cancelRes.status, 200);
-		const listRes = await fetch(`${baseUrl}/_pi-roam/files/list?hidden=1`, { headers: scopeHeaders(scope1) });
+		const listRes = await fetch(`${baseUrl}/_ultron-roam/files/list?hidden=1`, { headers: scopeHeaders(scope1) });
 		const listed = await listRes.json();
 		assert.equal(
 			listed.entries.some((e) => e.name.includes(`aborted-${label}`) || e.name.startsWith(".roam-upload-stage-")),
@@ -165,14 +165,14 @@ Verified end-to-end across two viewers.
 			`${label}: aborted upload leaked into listing`,
 		);
 
-		const revokeRes = await fetch(`${baseUrl}/_pi-roam/files/grants/revoke`, {
+		const revokeRes = await fetch(`${baseUrl}/_ultron-roam/files/grants/revoke`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ workLeaseId: scope1.workLeaseId }),
 		});
 		assert.equal(revokeRes.status, 200);
 		const deniedRange = await fetch(
-			`${baseUrl}/_pi-roam/files/download?path=${encodeURIComponent(fixtureName)}`,
+			`${baseUrl}/_ultron-roam/files/download?path=${encodeURIComponent(fixtureName)}`,
 			{
 				headers: { ...scopeHeaders(scope1), Range: "bytes=0-31" },
 			},
@@ -206,7 +206,7 @@ async function runTenThousandFilesBenchmark(browser, baseUrl, filesRoot, samples
 	const serverSamplesMs = [];
 	for (let i = 0; i < samples; i++) {
 		const t0 = performance.now();
-		const res = await fetch(`${baseUrl}/_pi-roam/files/list?dir=tenk&offset=0&limit=100`, {
+		const res = await fetch(`${baseUrl}/_ultron-roam/files/list?dir=tenk&offset=0&limit=100`, {
 			headers: scopeHeaders(scope),
 		});
 		assert.equal(res.status, 200);
@@ -220,7 +220,7 @@ async function runTenThousandFilesBenchmark(browser, baseUrl, filesRoot, samples
 			performance.clearMarks("bench-end");
 			performance.clearMeasures("bench-list");
 			performance.mark("bench-start");
-			const r = await fetch("/_pi-roam/files/list?dir=tenk&offset=0&limit=100", {
+			const r = await fetch("/_ultron-roam/files/list?dir=tenk&offset=0&limit=100", {
 				headers: {
 					"X-Roam-Machine-Id": s.machineId,
 					"X-Roam-Sign-In": s.signInId,

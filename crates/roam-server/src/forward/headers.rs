@@ -25,7 +25,7 @@ const HOP_BY_HOP_HEADERS: &[&str] = &[
 
 const ROAM_AUTH_HEADERS: &[&str] = &["authorization", "proxy-authorization", "x-roam-forward-grant"];
 
-const ROAM_AUTH_HEADER_PREFIXES: &[&str] = &["x-roam-", "x-pi-roam-"];
+const ROAM_AUTH_HEADER_PREFIXES: &[&str] = &["x-roam-", "x-ultron-roam-"];
 
 const ROAM_WS_TOKEN_PREFIXES: &[&str] = &[TOKEN_PROTOCOL_PREFIX, "roam.token."];
 
@@ -39,8 +39,8 @@ fn is_roam_auth_header(lower_name: &str) -> bool {
 const ROAM_COOKIE_PREFIXES: &[&str] = &[
     "roam_session",
     "roam-session",
-    "pi_roam_",
-    "pi-roam-",
+    "ultron_roam_",
+    "ultron-roam-",
     "roam_token",
     "__host-roam",
     "__secure-roam",
@@ -95,7 +95,7 @@ pub fn strip_roam_ws_subprotocols(raw: &str) -> Option<String> {
     (!kept.is_empty()).then(|| kept.join(", "))
 }
 
-/// Strips Roam query tokens (`pi-roam-token`) from a forwarded path+query target.
+/// Strips Roam query tokens (`ultron-roam-token`) from a forwarded path+query target.
 pub fn sanitize_upstream_target(path: &str, query: Option<&str>) -> String {
     let clean_path = if path.is_empty() { "/" } else { path };
     let Some(q) = query else {

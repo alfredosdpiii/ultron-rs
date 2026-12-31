@@ -98,17 +98,17 @@ pub use forward::{
     ActiveConnectionRegistry, CarrierBinding, CarrierDescriptor, FORWARD_GRANT_HEADER, ForwardError,
     ForwardOriginContext, ForwardState, ForwardVisibility, LOCAL_CARRIER_ID, LocalLoopbackCarrier, OpenForwardRequest,
     PORTS_CARRIERS_PATH, PORTS_GRANT_PATH, PORTS_LIST_PATH, PORTS_LIST_TOOL, PORTS_OPEN_PATH, PORTS_OPEN_TOOL,
-    PORTS_PROXY_COMPAT_PREFIX, PORTS_PROXY_PREFIX, PORTS_REVOKE_PATH, PORTS_TOOL_NAMESPACE, PORTS_VISIBILITY_PATH,
-    PORTS_WITHDRAW_PATH, PORTS_WITHDRAW_TOOL, PortCarrier, PortCarrierRegistry, PortForward, PortForwardManager,
-    SSH_CARRIER_ID, SshTunnelCarrier, register_port_routes, register_port_tools,
+    PORTS_PROXY_PREFIX, PORTS_REVOKE_PATH, PORTS_TOOL_NAMESPACE, PORTS_VISIBILITY_PATH, PORTS_WITHDRAW_PATH,
+    PORTS_WITHDRAW_TOOL, PortCarrier, PortCarrierRegistry, PortForward, PortForwardManager, SSH_CARRIER_ID,
+    SshTunnelCarrier, register_port_routes, register_port_tools,
 };
 pub use generation::{
     DEFAULT_BENCH_CALLS, DEFAULT_BENCH_WARMUP, DEFAULT_P95_CAP_MS, GenerationManager, RegistryBenchConfig,
     RegistryBenchReport, SqliteChordTxHandle, SqliteFacetStore, run_registry_bench,
 };
 pub use http::{
-    AdmittedHttpRequest, BASE_PREFIX, HEALTH_PATH, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse, RouteConflictError,
-    RouteHandler, SIGNED_IN_PATH, WEB_BASE_PATH, WEB_METRICS_PATH, WebBaseMeta, base_routes,
+    AdmittedHttpRequest, BASE_PREFIX, HEALTH_PATH, HttpRouter, RoamHttpResponse, RouteConflictError, RouteHandler,
+    SIGNED_IN_PATH, WEB_BASE_PATH, WEB_METRICS_PATH, WebBaseMeta, base_routes,
 };
 pub use identity::{
     AuthSession, DEFAULT_INVITE_TTL_MS, INVITES_PATH, IdentityError, IdentityPerson, IdentityStore, InviteScope,
@@ -220,15 +220,12 @@ pub use terminal_attach::{
     DEFAULT_SCROLLBACK_MAX_BYTES, DEFAULT_SCROLLBACK_MAX_CHUNKS, DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS,
     DEFAULT_TICKET_TTL_MS, MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS, MIN_TERMINAL_COLS, MIN_TERMINAL_ROWS,
     OpenTerminalRequest, OutputRateLimiter, ReadReplayResponse, ScrollbackChunk, ScrollbackRing, TERMINAL_TOOL_NAMES,
-    TERMINALS_CLOSE_PATH, TERMINALS_COMPAT_CLOSE_PATH, TERMINALS_COMPAT_GRANT_PATH, TERMINALS_COMPAT_LIST_PATH,
-    TERMINALS_COMPAT_READ_PATH, TERMINALS_COMPAT_RESIZE_PATH, TERMINALS_COMPAT_REVOKE_PATH,
-    TERMINALS_COMPAT_TICKET_PATH, TERMINALS_COMPAT_WRITE_PATH, TERMINALS_COMPAT_WS_PATH, TERMINALS_GRANT_PATH,
-    TERMINALS_LIST_PATH, TERMINALS_READ_PATH, TERMINALS_RESIZE_PATH, TERMINALS_REVOKE_PATH, TERMINALS_TICKET_PATH,
-    TERMINALS_WRITE_PATH, TERMINALS_WS_PATH, TERMINALS_WS_SUBPROTOCOL, TerminalError, TerminalHandle, TerminalManager,
-    TerminalServerEvent, TerminalState, Utf8ChunkDecoder, ViewerAttachmentHandle, ViewerSizeRequest, clamp_dimensions,
-    dispatch_terminal_tool, handle_terminal_ws_upgrade, is_terminal_ws_path, parse_csi_escape,
-    register_terminal_routes, register_terminal_tools, sanitize_terminal_output, skip_string_sequence,
-    terminal_tool_definitions,
+    TERMINALS_CLOSE_PATH, TERMINALS_GRANT_PATH, TERMINALS_LIST_PATH, TERMINALS_READ_PATH, TERMINALS_RESIZE_PATH,
+    TERMINALS_REVOKE_PATH, TERMINALS_TICKET_PATH, TERMINALS_WRITE_PATH, TERMINALS_WS_PATH, TERMINALS_WS_SUBPROTOCOL,
+    TerminalError, TerminalHandle, TerminalManager, TerminalServerEvent, TerminalState, Utf8ChunkDecoder,
+    ViewerAttachmentHandle, ViewerSizeRequest, clamp_dimensions, dispatch_terminal_tool, handle_terminal_ws_upgrade,
+    is_terminal_ws_path, parse_csi_escape, register_terminal_routes, register_terminal_tools, sanitize_terminal_output,
+    skip_string_sequence, terminal_tool_definitions,
 };
 pub use things_admin::{
     AccessRequestRecord, AccessRequestStatus, EffectiveSettingView, ElevationStatus, GrantTarget, GroupRecord,
@@ -248,13 +245,12 @@ pub use turn::{
     CompactionMarker, DEFAULT_LARGE_OUTPUT_THRESHOLD_BYTES, DEFAULT_MAX_IMAGE_EDGE_PX, DEFAULT_TOOL_TIMEOUT_MS,
     DEFAULT_TURN_TIMEOUT_MS, DefaultToolAuthorizer, EpochFence, FnToolHandler, HARNESS_CANCEL_PATH,
     HARNESS_COMPACT_PATH, HARNESS_QUEUE_PATH, HARNESS_RESTART_WORKER_PATH, HARNESS_STATE_PATH, HARNESS_TURN_PATH,
-    HARNESS_WS_COMPAT_PATH, HARNESS_WS_PATH, HARNESS_WS_SUBPROTOCOL, HarnessStreamEvent, HttpSseProvider,
-    ImageAttachment, ImageFitSpec, ImageInput, OutputRef, ProviderChunk, ProviderEvent, ProviderRequest,
-    QueuedInputKind, QueuedTurnInput, RoamSessionStorage, ScriptedProvider, SessionAccessContext, StartTurnInput,
-    StreamingProvider, ThingHarness, ThingToolRegistry, ToolAccessAuthorizer, ToolCallOutcome, ToolCallRequest,
-    ToolDefinition, ToolDispatcher, ToolHandler, TurnDeadline, TurnDriver, TurnError, TurnPart, TurnProvenance,
-    TurnState, TurnTranscriptSnapshot, TurnUsage, fit_image_metadata, handle_harness_ws_upgrade, mount_harness_routes,
-    validate_json_schema,
+    HARNESS_WS_PATH, HARNESS_WS_SUBPROTOCOL, HarnessStreamEvent, HttpSseProvider, ImageAttachment, ImageFitSpec,
+    ImageInput, OutputRef, ProviderChunk, ProviderEvent, ProviderRequest, QueuedInputKind, QueuedTurnInput,
+    RoamSessionStorage, ScriptedProvider, SessionAccessContext, StartTurnInput, StreamingProvider, ThingHarness,
+    ThingToolRegistry, ToolAccessAuthorizer, ToolCallOutcome, ToolCallRequest, ToolDefinition, ToolDispatcher,
+    ToolHandler, TurnDeadline, TurnDriver, TurnError, TurnPart, TurnProvenance, TurnState, TurnTranscriptSnapshot,
+    TurnUsage, fit_image_metadata, handle_harness_ws_upgrade, mount_harness_routes, validate_json_schema,
 };
 pub use widget_route::{
     AskAnswer, BRIDGE_CHANNEL, ConsumedToken, DEFAULT_PRESENCE_TTL_MS, DEFAULT_PRINCIPAL, DEFAULT_TOKEN_TTL_MS,

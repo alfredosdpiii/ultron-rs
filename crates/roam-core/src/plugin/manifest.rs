@@ -62,7 +62,7 @@ impl PluginManifestSpec {
 pub fn parse_manifest_json(
     raw_bytes: &[u8],
     origin: PluginOrigin,
-    pi_roam_version: &str,
+    ultron_roam_version: &str,
 ) -> Result<PluginManifestSpec, FacetError> {
     if raw_bytes.len() > MANIFEST_FILE_MAX_BYTES {
         return Err(FacetError::ManifestInvalid {
@@ -90,7 +90,7 @@ pub fn parse_manifest_json(
 
     let name = parse_name_field(fields)?;
     let mut warnings = Vec::new();
-    let version = parse_version_field(fields, &name, origin, pi_roam_version, &mut warnings)?;
+    let version = parse_version_field(fields, &name, origin, ultron_roam_version, &mut warnings)?;
     let title = parse_bounded_text(fields, "title", MANIFEST_TITLE_MAX_LEN, &name)?;
     let description = parse_bounded_text(fields, "description", MANIFEST_DESCRIPTION_MAX_LEN, &name)?;
     let icon = parse_icon_field(fields, &name)?;
@@ -144,15 +144,15 @@ pub fn parse_manifest_json(
 pub fn validate_manifest(
     manifest: &PluginManifest,
     origin: PluginOrigin,
-    pi_roam_version: &str,
+    ultron_roam_version: &str,
 ) -> Result<PluginManifestSpec, FacetError> {
     let mut warnings = Vec::new();
     let effective_version = match origin {
         PluginOrigin::Earendil => {
-            if !manifest.version.trim().is_empty() && manifest.version != pi_roam_version {
-                warnings.push("version: a shipped plugin's version is Pi Roam's; leave it out".to_owned());
+            if !manifest.version.trim().is_empty() && manifest.version != ultron_roam_version {
+                warnings.push("version: a shipped plugin's version is Ultron Roam's; leave it out".to_owned());
             }
-            pi_roam_version.to_owned()
+            ultron_roam_version.to_owned()
         }
         PluginOrigin::Installed | PluginOrigin::Yours => {
             check_bounded_str(&manifest.version, "version", MANIFEST_VERSION_MAX_LEN, &manifest.name)?;
@@ -226,19 +226,19 @@ fn parse_version_field(
     fields: &Map<String, Value>,
     name: &PluginId,
     origin: PluginOrigin,
-    pi_roam_version: &str,
+    ultron_roam_version: &str,
     warnings: &mut Vec<String>,
 ) -> Result<String, FacetError> {
     if origin == PluginOrigin::Earendil {
         if fields.contains_key("version") {
-            warnings.push("version: a shipped plugin's version is Pi Roam's; leave it out".to_owned());
+            warnings.push("version: a shipped plugin's version is Ultron Roam's; leave it out".to_owned());
         }
-        return Ok(pi_roam_version.to_owned());
+        return Ok(ultron_roam_version.to_owned());
     }
     let Some(raw) = fields.get("version") else {
         return Err(FacetError::ManifestInvalid {
             plugin: Some(name.clone()),
-            reason: "plugin.json: version: missing (every plugin outside Pi Roam's own has one)".to_owned(),
+            reason: "plugin.json: version: missing (every plugin outside Ultron Roam's own has one)".to_owned(),
         });
     };
     let Some(s) = raw.as_str() else {
@@ -442,7 +442,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn earendil_manifest_takes_pi_roam_version_and_warns_when_written() {
+    fn earendil_manifest_takes_ultron_roam_version_and_warns_when_written() {
         let raw = br#"{
             "name": "pi.things",
             "version": "9.9.9",

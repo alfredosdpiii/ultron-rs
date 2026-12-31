@@ -60,14 +60,14 @@ impl BuiltInServerRuntimeFacet for AuthServerFacet {
                 Ok(json!({
                     "plugin": "pi.auth",
                     "version": env!("CARGO_PKG_VERSION"),
-                    "callback_path": "/_pi-roam/oauth/callback",
+                    "callback_path": "/_ultron-roam/oauth/callback",
                     "plaintext_exposed": false
                 }))
             },
         )))?;
         Ok(Offers {
             contracts: vec![cap],
-            routes: vec!["GET /_pi-roam/oauth/callback".to_owned()],
+            routes: vec!["GET /_ultron-roam/oauth/callback".to_owned()],
             registries: vec!["auth.providers".to_owned()],
         })
     }

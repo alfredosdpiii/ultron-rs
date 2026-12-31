@@ -36,7 +36,7 @@ fn register_status_route(router: &HttpRouter, engine: Arc<ApplyEngine>) {
     let _ = router.register_async_route(
         "pi.control",
         "GET",
-        "/_pi-roam/control/status",
+        "/_ultron-roam/control/status",
         Arc::new(move |_req| {
             let e = Arc::clone(&engine);
             Box::pin(async move { ok_serialized(&e.diagnostics()) })
@@ -48,7 +48,7 @@ fn register_generation_route(router: &HttpRouter, engine: Arc<ApplyEngine>) {
     let _ = router.register_async_route(
         "pi.control",
         "GET",
-        "/_pi-roam/control/generation",
+        "/_ultron-roam/control/generation",
         Arc::new(move |_req| {
             let e = Arc::clone(&engine);
             Box::pin(async move { ok_serialized(&e.current_event()) })
@@ -60,7 +60,7 @@ fn register_apply_route(router: &HttpRouter, engine: Arc<ApplyEngine>) {
     let _ = router.register_async_route(
         "pi.control",
         "POST",
-        "/_pi-roam/control/apply",
+        "/_ultron-roam/control/apply",
         Arc::new(move |req| {
             let e = Arc::clone(&engine);
             Box::pin(async move { handle_http_apply(&e, &req).await })
@@ -72,7 +72,7 @@ fn register_restart_route(router: &HttpRouter, engine: Arc<ApplyEngine>) {
     let _ = router.register_async_route(
         "pi.control",
         "POST",
-        "/_pi-roam/control/restart",
+        "/_ultron-roam/control/restart",
         Arc::new(move |req| {
             let e = Arc::clone(&engine);
             Box::pin(async move { handle_http_restart(&e, &req) })

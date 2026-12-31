@@ -266,17 +266,19 @@ fn live_person_binding_rename_role_downgrade_and_non_owner_mint_denial() {
 fn referrer_history_and_log_scrubbing_strip_all_token_forms() {
     let secret = "superSecretTokenValue_1234567890abcdef";
     let hist = scrub_url_for_history(&format!(
-        "http://127.0.0.1:4123/_pi-roam/redeem?foo=1&token={secret}#token={secret}"
+        "http://127.0.0.1:4123/_ultron-roam/redeem?foo=1&token={secret}#token={secret}"
     ));
     assert!(!hist.contains(secret));
     assert!(hist.contains("foo=1"));
 
-    let hist_q = scrub_url_for_history(&format!("http://127.0.0.1:4123/file?pi-roam-token={secret}&range=1"));
+    let hist_q = scrub_url_for_history(&format!(
+        "http://127.0.0.1:4123/file?ultron-roam-token={secret}&range=1"
+    ));
     assert!(!hist_q.contains(secret));
     assert!(hist_q.contains("range=1"));
 
     let log_line = format!(
-        "GET /_pi-roam/redeem#token={secret} Authorization: Bearer {secret} Sec-WebSocket-Protocol: pi.chord.v6, pi.token.{secret}"
+        "GET /_ultron-roam/redeem#token={secret} Authorization: Bearer {secret} Sec-WebSocket-Protocol: pi.chord.v6, pi.token.{secret}"
     );
     let scrubbed = scrub_secret_tokens(&log_line);
     assert!(!scrubbed.contains(secret));
@@ -297,7 +299,7 @@ async fn concurrent_one_use_invite_redemption_race_admits_strictly_one() {
     let (st, hdrs, body) = send_http(
         port,
         "POST",
-        "/_pi-roam/redeem",
+        "/_ultron-roam/redeem",
         &[("Origin", &origin), ("Content-Type", "application/json")],
         Some(&json!({ "token": owner_link_tok }).to_string()),
     )
@@ -310,7 +312,7 @@ async fn concurrent_one_use_invite_redemption_race_admits_strictly_one() {
     let (st_inv, hdrs_inv, body_inv) = send_http(
         port,
         "POST",
-        "/_pi-roam/invites",
+        "/_ultron-roam/invites",
         &[
             ("Origin", &origin),
             ("Authorization", &format!("Bearer {owner_bearer}")),
@@ -332,7 +334,7 @@ async fn concurrent_one_use_invite_redemption_race_admits_strictly_one() {
             send_http(
                 port,
                 "POST",
-                "/_pi-roam/redeem",
+                "/_ultron-roam/redeem",
                 &[("Origin", &orig), ("Content-Type", "application/json")],
                 Some(&json!({ "token": *tok, "name": format!("Racer-{i}") }).to_string()),
             )
@@ -371,7 +373,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st1, _, body1) = send_http(
         port,
         "POST",
-        "/_pi-roam/redeem",
+        "/_ultron-roam/redeem",
         &[("Origin", &origin), ("Content-Type", "application/json")],
         Some(&json!({ "token": owner_link_tok }).to_string()),
     )
@@ -383,7 +385,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st_inv, _, body_inv) = send_http(
         port,
         "POST",
-        "/_pi-roam/invites",
+        "/_ultron-roam/invites",
         &[
             ("Origin", &origin),
             ("Authorization", &format!("Bearer {d1_token}")),
@@ -401,7 +403,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st2, _, body2) = send_http(
         port,
         "POST",
-        "/_pi-roam/redeem",
+        "/_ultron-roam/redeem",
         &[("Origin", &origin), ("Content-Type", "application/json")],
         Some(&json!({ "token": inv_tok, "name": "Device2" }).to_string()),
     )
@@ -414,7 +416,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st_evil, _, _) = send_http(
         port,
         "POST",
-        "/_pi-roam/invites",
+        "/_ultron-roam/invites",
         &[
             ("Origin", evil_origin),
             ("Authorization", &format!("Bearer {d1_token}")),
@@ -431,7 +433,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st_non_owner, _, _) = send_http(
         port,
         "POST",
-        "/_pi-roam/invites",
+        "/_ultron-roam/invites",
         &[
             ("Origin", &origin),
             ("Authorization", &format!("Bearer {d2_token}")),
@@ -463,7 +465,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st_rev, rev_hdrs, _) = send_http(
         port,
         "POST",
-        "/_pi-roam/sign-out",
+        "/_ultron-roam/sign-out",
         &[
             ("Origin", &origin),
             ("Authorization", &format!("Bearer {d1_token}")),
@@ -494,7 +496,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st_d2_chk, _, body_d2_chk) = send_http(
         port,
         "GET",
-        "/_p4/signed-in",
+        "/_ultron-roam/signed-in",
         &[("Authorization", &format!("Bearer {d2_token}"))],
         None,
     )
@@ -510,7 +512,7 @@ async fn ws_subprotocol_never_echoes_token_cross_origin_refused_and_revoke_is_de
     let (st_d1_chk, _, body_d1_chk) = send_http(
         port,
         "GET",
-        "/_pi-roam/signed-in",
+        "/_ultron-roam/signed-in",
         &[("Authorization", &format!("Bearer {d1_token}"))],
         None,
     )

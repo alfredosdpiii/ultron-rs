@@ -163,7 +163,7 @@ fn build_template_files(
             "./web": "./web.mjs"
         },
         "peerDependencies": {
-            "@earendil-works/pi-roam": format!("={roam_version}"),
+            "@ultron/roam": format!("={roam_version}"),
             "react": "=19.1.0",
             "react-dom": "=19.1.0"
         },
@@ -172,7 +172,7 @@ fn build_template_files(
     .map_err(|err| format!("failed to format package.json: {err}"))?;
 
     let plugin_mjs = concat!(
-        "import { SUBPATH } from \"@earendil-works/pi-roam/v1\";\n",
+        "import { SUBPATH } from \"@ultron/roam/v1\";\n",
         "import { registerServer } from \"./server.mjs\";\n",
         "import { registerWorker } from \"./worker.mjs\";\n\n",
         "export const sdkSubpath = SUBPATH;\n\n",
@@ -184,7 +184,7 @@ fn build_template_files(
     .to_owned();
 
     let server_mjs = concat!(
-        "import { SUBPATH } from \"@earendil-works/pi-roam/v1/server\";\n\n",
+        "import { SUBPATH } from \"@ultron/roam/v1/server\";\n\n",
         "export const serverSubpath = SUBPATH;\n\n",
         "export function registerServer(api) {\n",
         "  api.registerAction(\"increment\", async (payload, ctx) => {\n",
@@ -200,7 +200,7 @@ fn build_template_files(
     .to_owned();
 
     let worker_mjs = concat!(
-        "import { SUBPATH } from \"@earendil-works/pi-roam/v1/worker\";\n\n",
+        "import { SUBPATH } from \"@ultron/roam/v1/worker\";\n\n",
         "export const workerSubpath = SUBPATH;\n\n",
         "export function registerWorker(api) {\n",
         "  api.registerOffer(\"summarize\", async (payload) => {\n",
@@ -212,7 +212,7 @@ fn build_template_files(
     .to_owned();
 
     let web_mjs = format!(
-        "import {{ SUBPATH }} from \"@earendil-works/pi-roam/v1/web\";\n\n\
+        "import {{ SUBPATH }} from \"@ultron/roam/v1/web\";\n\n\
 export const webSubpath = SUBPATH;\n\n\
 export function renderView(state, revision) {{\n  \
 const count = Number(state.count ?? 0);\n  \

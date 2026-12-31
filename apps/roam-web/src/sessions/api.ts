@@ -124,7 +124,7 @@ async function sessionFetch<T>(path: string, init: RequestInit = {}): Promise<T>
 }
 
 export async function listSessions(): Promise<readonly SessionRecord[]> {
-	const res = await sessionFetch<{ readonly sessions: readonly SessionRecord[] }>("/_pi-roam/sessions");
+	const res = await sessionFetch<{ readonly sessions: readonly SessionRecord[] }>("/_ultron-roam/sessions");
 	return res.sessions;
 }
 
@@ -134,7 +134,7 @@ export async function createSession(input: {
 	readonly model?: string;
 	readonly isPrivate?: boolean;
 }): Promise<SessionRecord> {
-	const res = await sessionFetch<{ readonly session: SessionRecord }>("/_pi-roam/sessions", {
+	const res = await sessionFetch<{ readonly session: SessionRecord }>("/_ultron-roam/sessions", {
 		method: "POST",
 		body: JSON.stringify(input),
 	});
@@ -142,7 +142,7 @@ export async function createSession(input: {
 }
 
 export async function getSessionView(sessionId: string): Promise<ConversationView> {
-	return sessionFetch<ConversationView>(`/_pi-roam/sessions/${encodeURIComponent(sessionId)}`);
+	return sessionFetch<ConversationView>(`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}`);
 }
 
 export async function submitSessionPrompt(
@@ -154,7 +154,7 @@ export async function submitSessionPrompt(
 		readonly providerUrl?: string;
 	},
 ): Promise<{ readonly turnId: string; readonly queued: boolean; readonly status: string }> {
-	return sessionFetch(`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/submit`, {
+	return sessionFetch(`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/submit`, {
 		method: "POST",
 		body: JSON.stringify(input),
 	});
@@ -162,7 +162,7 @@ export async function submitSessionPrompt(
 
 export async function forkSession(sessionId: string, name?: string): Promise<SessionRecord> {
 	const res = await sessionFetch<{ readonly session: SessionRecord }>(
-		`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/fork`,
+		`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/fork`,
 		{ method: "POST", body: JSON.stringify(name ? { name } : {}) },
 	);
 	return res.session;
@@ -170,7 +170,7 @@ export async function forkSession(sessionId: string, name?: string): Promise<Ses
 
 export async function renameSession(sessionId: string, name: string): Promise<SessionRecord> {
 	const res = await sessionFetch<{ readonly session: SessionRecord }>(
-		`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/rename`,
+		`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/rename`,
 		{ method: "POST", body: JSON.stringify({ name }) },
 	);
 	return res.session;
@@ -178,7 +178,7 @@ export async function renameSession(sessionId: string, name: string): Promise<Se
 
 export async function archiveSession(sessionId: string): Promise<SessionRecord> {
 	const res = await sessionFetch<{ readonly session: SessionRecord }>(
-		`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/archive`,
+		`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/archive`,
 		{ method: "POST", body: "{}" },
 	);
 	return res.session;
@@ -189,7 +189,7 @@ export async function moveSession(
 	input: { readonly folderPath?: string; readonly isPrivate?: boolean },
 ): Promise<SessionRecord> {
 	const res = await sessionFetch<{ readonly session: SessionRecord }>(
-		`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/move`,
+		`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/move`,
 		{ method: "POST", body: JSON.stringify(input) },
 	);
 	return res.session;
@@ -198,7 +198,7 @@ export async function moveSession(
 export async function applySessionPluginChange(
 	sessionId: string,
 ): Promise<{ readonly sessionId: string; readonly oldEpoch: number; readonly newEpoch: number; readonly generation: number }> {
-	return sessionFetch(`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/apply`, {
+	return sessionFetch(`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/apply`, {
 		method: "POST",
 		body: "{}",
 	});
@@ -208,7 +208,7 @@ export async function cancelSessionTurn(
 	sessionId: string,
 	reason = "user_stop",
 ): Promise<{ readonly cancelledTurnId: string | null }> {
-	return sessionFetch(`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+	return sessionFetch(`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/cancel`, {
 		method: "POST",
 		body: JSON.stringify({ reason }),
 	});
@@ -222,13 +222,13 @@ export async function getSessionHistory(
 	if (opts?.beforeSeq !== undefined) qs.set("beforeSeq", String(opts.beforeSeq));
 	if (opts?.limit !== undefined) qs.set("limit", String(opts.limit));
 	const suffix = qs.toString() ? `?${qs.toString()}` : "";
-	return sessionFetch<HistoryPage>(`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/history${suffix}`);
+	return sessionFetch<HistoryPage>(`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/history${suffix}`);
 }
 
 export async function removeSession(
 	sessionId: string,
 ): Promise<{ readonly sessionId: string; readonly workerStopped: boolean; readonly holdsReleased: number }> {
-	return sessionFetch(`/_pi-roam/sessions/${encodeURIComponent(sessionId)}/remove`, {
+	return sessionFetch(`/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/remove`, {
 		method: "POST",
 		body: "{}",
 	});
@@ -246,7 +246,7 @@ export function openSessionWebSocket(
 	const token = readStoredBearerToken();
 	const scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
 	const qs = handlers.afterPartSeq && handlers.afterPartSeq > 0 ? `?afterPartSeq=${handlers.afterPartSeq}` : "";
-	const wsUrl = `${scheme}//${window.location.host}/_pi-roam/sessions/${encodeURIComponent(sessionId)}/ws${qs}`;
+	const wsUrl = `${scheme}//${window.location.host}/_ultron-roam/sessions/${encodeURIComponent(sessionId)}/ws${qs}`;
 	const protocols = token ? ["pi.sessions.v1", `pi.token.${token}`] : ["pi.sessions.v1"];
 	handlers.onStatus?.("connecting");
 	const ws = new WebSocket(wsUrl, protocols);

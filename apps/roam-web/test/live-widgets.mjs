@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -194,13 +194,13 @@ serverProc.stderr.on("data", (chunk) => {
 try {
 	await waitForHealth(baseUrl);
 
-	const createRes = await fetch(`${baseUrl}/_pi-roam/widgets/create`, {
+	const createRes = await fetch(`${baseUrl}/_ultron-roam/widgets/create`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", "x-roam-principal": "alice" },
 		body: JSON.stringify({ widgetId: "e2e-widget", title: "E2E Widget", html: INTERACTIVE_WIDGET_HTML }),
 	});
 	assert.equal(createRes.status, 200);
-	const grantBob = await fetch(`${baseUrl}/_pi-roam/widgets/access`, {
+	const grantBob = await fetch(`${baseUrl}/_ultron-roam/widgets/access`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ widgetId: "e2e-widget", principal: "bob", allow: true }),
@@ -211,7 +211,7 @@ try {
 		const tokRes = await httpRequestWithHost(
 			port,
 			"POST",
-			"/_pi-roam/widgets/load-token",
+			"/_ultron-roam/widgets/load-token",
 			hostHeader,
 			{ "Content-Type": "application/json", "x-roam-principal": "alice" },
 			JSON.stringify({ widgetId: "e2e-widget", version: 1 }),
@@ -324,7 +324,7 @@ try {
 		const sendsAfterSpoof = await pageA.textContent('[data-testid="widget-sends-json"]');
 		assert.ok(!sendsAfterSpoof?.includes("spoofed"), `hostile sibling spoof accepted: ${sendsAfterSpoof}`);
 
-		const revokeBob = await fetch(`${baseUrl}/_pi-roam/widgets/access`, {
+		const revokeBob = await fetch(`${baseUrl}/_ultron-roam/widgets/access`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ widgetId: "e2e-widget", principal: "bob", allow: false }),
@@ -336,7 +336,7 @@ try {
 		await pageA.goto(`${baseUrl}/home`, { waitUntil: "domcontentloaded" });
 		await delay(150);
 		const framesAfterNav = await (
-			await fetch(`${baseUrl}/_pi-roam/widgets/frames/e2e-widget`, {
+			await fetch(`${baseUrl}/_ultron-roam/widgets/frames/e2e-widget`, {
 				headers: { "x-roam-principal": "alice" },
 			})
 		).json();
@@ -347,13 +347,13 @@ try {
 
 		const benchHtml = build100KiBWidgetHtml();
 		assert.ok(Buffer.byteLength(benchHtml, "utf8") >= 102400);
-		const benchCreate = await fetch(`${baseUrl}/_pi-roam/widgets/create`, {
+		const benchCreate = await fetch(`${baseUrl}/_ultron-roam/widgets/create`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", "x-roam-principal": "owner" },
 			body: JSON.stringify({ widgetId: "bench-100k", title: "100KiB Bench", html: benchHtml }),
 		});
 		assert.equal(benchCreate.status, 200);
-		await fetch(`${baseUrl}/_pi-roam/widgets/state/bench-100k`, {
+		await fetch(`${baseUrl}/_ultron-roam/widgets/state/bench-100k`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json", "x-roam-principal": "owner" },
 			body: JSON.stringify({ ops: [{ op: "set", key: "ready", value: true }] }),

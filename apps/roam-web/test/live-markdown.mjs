@@ -47,7 +47,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -133,7 +133,7 @@ try {
 	assert.ok(tokenIdx !== -1, `missing #token= in ${loginJson.url}`);
 	const linkToken = loginJson.url.slice(tokenIdx + "#token=".length).trim();
 
-	const redeemRes = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const redeemRes = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ token: linkToken, label: "pr50-e2e" }),

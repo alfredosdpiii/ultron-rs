@@ -86,12 +86,12 @@ impl BuiltInServerRuntimeFacet for ToolsServerFacet {
         Ok(Offers {
             contracts,
             routes: vec![
-                "GET /_pi-roam/tools/declarations".to_owned(),
-                "POST /_pi-roam/tools/read".to_owned(),
-                "POST /_pi-roam/tools/write".to_owned(),
-                "POST /_pi-roam/tools/edit".to_owned(),
-                "POST /_pi-roam/tools/bash".to_owned(),
-                "POST /_pi-roam/tools/cancel".to_owned(),
+                "GET /_ultron-roam/tools/declarations".to_owned(),
+                "POST /_ultron-roam/tools/read".to_owned(),
+                "POST /_ultron-roam/tools/write".to_owned(),
+                "POST /_ultron-roam/tools/edit".to_owned(),
+                "POST /_ultron-roam/tools/bash".to_owned(),
+                "POST /_ultron-roam/tools/cancel".to_owned(),
             ],
             registries: vec!["tools".to_owned()],
         })

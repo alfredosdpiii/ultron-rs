@@ -3,7 +3,7 @@
   "version": "1.0.2",
   "private": true,
   "type": "module",
-  "description": "Frozen post-gate v1 SDK boundary and Chord Link Wire v6 codec for Pi Roam",
+  "description": "Frozen post-gate v1 SDK boundary and Chord Link Wire v6 codec for Ultron Roam",
   "exports": {
     "./v1": {
       "types": "./src/v1/index.ts",

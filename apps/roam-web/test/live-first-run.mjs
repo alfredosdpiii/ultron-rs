@@ -50,7 +50,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -108,7 +108,7 @@ function extractTokenFromUrl(url) {
 }
 
 async function redeemToken(baseUrl, token, extra = {}) {
-	const res = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const res = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Origin: baseUrl },
 		body: JSON.stringify({ token, label: "live-first-run-e2e", ...extra }),
@@ -216,7 +216,7 @@ try {
 	);
 
 	const thingsSnap = await (
-		await fetch(`${baseUrl}/_pi-roam/things-admin/snapshot`, {
+		await fetch(`${baseUrl}/_ultron-roam/things-admin/snapshot`, {
 			headers: { Authorization: `Bearer ${ownerToken}` },
 		})
 	).json();
@@ -224,7 +224,7 @@ try {
 	assert.equal(projects.length, 1, `expected exactly 1 project, got ${projects.length}`);
 
 	const sessionsJson = await (
-		await fetch(`${baseUrl}/_pi-roam/sessions`, {
+		await fetch(`${baseUrl}/_ultron-roam/sessions`, {
 			headers: { Authorization: `Bearer ${ownerToken}` },
 		})
 	).json();

@@ -11,8 +11,7 @@ pub mod types;
 pub use driver::{ImageInput, StartTurnInput, ThingHarness, TurnDriver};
 pub use http::{
     HARNESS_CANCEL_PATH, HARNESS_COMPACT_PATH, HARNESS_QUEUE_PATH, HARNESS_RESTART_WORKER_PATH, HARNESS_STATE_PATH,
-    HARNESS_TURN_PATH, HARNESS_WS_COMPAT_PATH, HARNESS_WS_PATH, HARNESS_WS_SUBPROTOCOL, handle_harness_ws_upgrade,
-    mount_harness_routes,
+    HARNESS_TURN_PATH, HARNESS_WS_PATH, HARNESS_WS_SUBPROTOCOL, handle_harness_ws_upgrade, mount_harness_routes,
 };
 pub use provider::{
     HttpSseProvider, ProviderChunk, ProviderEvent, ProviderRequest, ScriptedProvider, StreamingProvider,

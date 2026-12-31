@@ -1,5 +1,5 @@
 //! Scoped port forwards (`PortForward`, `PortCarrier` registry, isolated HTTP/WS proxy,
-//! agent tools, and authenticated `/_pi-roam/ports/*` + `/_p4/ports/*` routes).
+//! agent tools, and authenticated `/_ultron-roam/ports/*` routes).
 
 pub mod carrier;
 pub mod headers;
@@ -18,9 +18,8 @@ pub use headers::{
     sanitize_upstream_request_headers, sanitize_upstream_target, strip_roam_cookies, strip_roam_ws_subprotocols,
 };
 pub use http::{
-    PORTS_CARRIERS_PATH, PORTS_GRANT_PATH, PORTS_LIST_PATH, PORTS_OPEN_PATH, PORTS_PROXY_COMPAT_PREFIX,
-    PORTS_PROXY_PREFIX, PORTS_REVOKE_PATH, PORTS_VISIBILITY_PATH, PORTS_WITHDRAW_PATH, handle_port_proxy_stream,
-    parse_port_proxy_path, register_port_routes,
+    PORTS_CARRIERS_PATH, PORTS_GRANT_PATH, PORTS_LIST_PATH, PORTS_OPEN_PATH, PORTS_PROXY_PREFIX, PORTS_REVOKE_PATH,
+    PORTS_VISIBILITY_PATH, PORTS_WITHDRAW_PATH, handle_port_proxy_stream, parse_port_proxy_path, register_port_routes,
 };
 pub use manager::{AdmittedProxyRequest, FORWARD_GRANT_HEADER, PortForwardManager};
 pub use proxy::{ActiveConnGuard, ActiveConnectionRegistry, forward_error_response, proxy_forward_connection};

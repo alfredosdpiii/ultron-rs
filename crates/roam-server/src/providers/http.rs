@@ -1,4 +1,4 @@
-//! Authenticated HTTP routes (`/_pi-roam/providers/*`, mirrored under `/_p4/providers/*`)
+//! Authenticated HTTP routes (`/_ultron-roam/providers/*`
 //! for provider kinds, redacted accounts, 1000+ model catalog, selection, single-flight refresh,
 //! revocation, and `models.json` ownership.
 
@@ -6,9 +6,7 @@ use super::catalog::CatalogQuery;
 use super::models_json::ModelsJsonFile;
 use super::registry::{ProviderRegistry, RegisterApiKeyParams, RegisterEnvParams, RegisterOAuthParams};
 use super::types::{ProviderError, ProviderKind};
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
 use serde::Deserialize;
@@ -17,19 +15,19 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub const PROVIDERS_KINDS_PATH: &str = "/_pi-roam/providers/kinds";
-pub const PROVIDERS_SNAPSHOT_PATH: &str = "/_pi-roam/providers/snapshot";
-pub const PROVIDERS_WORKER_VIEW_PATH: &str = "/_pi-roam/providers/worker-view";
-pub const PROVIDERS_CATALOG_PATH: &str = "/_pi-roam/providers/catalog";
-pub const PROVIDERS_ACCOUNT_API_KEY_PATH: &str = "/_pi-roam/providers/accounts/api-key";
-pub const PROVIDERS_ACCOUNT_OAUTH_PATH: &str = "/_pi-roam/providers/accounts/oauth";
-pub const PROVIDERS_ACCOUNT_ENV_PATH: &str = "/_pi-roam/providers/accounts/env";
-pub const PROVIDERS_ACCOUNT_ENDPOINT_PATH: &str = "/_pi-roam/providers/accounts/endpoint";
-pub const PROVIDERS_ACCOUNT_REFRESH_PATH: &str = "/_pi-roam/providers/accounts/refresh";
-pub const PROVIDERS_ACCOUNT_REVOKE_PATH: &str = "/_pi-roam/providers/accounts/revoke";
-pub const PROVIDERS_SELECT_PATH: &str = "/_pi-roam/providers/select";
-pub const PROVIDERS_MODELS_JSON_PATH: &str = "/_pi-roam/providers/models-json";
-pub const PROVIDERS_MODELS_JSON_RELOAD_PATH: &str = "/_pi-roam/providers/models-json/reload";
+pub const PROVIDERS_KINDS_PATH: &str = "/_ultron-roam/providers/kinds";
+pub const PROVIDERS_SNAPSHOT_PATH: &str = "/_ultron-roam/providers/snapshot";
+pub const PROVIDERS_WORKER_VIEW_PATH: &str = "/_ultron-roam/providers/worker-view";
+pub const PROVIDERS_CATALOG_PATH: &str = "/_ultron-roam/providers/catalog";
+pub const PROVIDERS_ACCOUNT_API_KEY_PATH: &str = "/_ultron-roam/providers/accounts/api-key";
+pub const PROVIDERS_ACCOUNT_OAUTH_PATH: &str = "/_ultron-roam/providers/accounts/oauth";
+pub const PROVIDERS_ACCOUNT_ENV_PATH: &str = "/_ultron-roam/providers/accounts/env";
+pub const PROVIDERS_ACCOUNT_ENDPOINT_PATH: &str = "/_ultron-roam/providers/accounts/endpoint";
+pub const PROVIDERS_ACCOUNT_REFRESH_PATH: &str = "/_ultron-roam/providers/accounts/refresh";
+pub const PROVIDERS_ACCOUNT_REVOKE_PATH: &str = "/_ultron-roam/providers/accounts/revoke";
+pub const PROVIDERS_SELECT_PATH: &str = "/_ultron-roam/providers/select";
+pub const PROVIDERS_MODELS_JSON_PATH: &str = "/_ultron-roam/providers/models-json";
+pub const PROVIDERS_MODELS_JSON_RELOAD_PATH: &str = "/_ultron-roam/providers/models-json/reload";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,14 +179,10 @@ fn mount_route(router: &HttpRouter, ctx: &ProviderHttpCtx, method: &str, primary
     let shared = ctx.clone();
     let handler: AsyncRouteHandler = Arc::new(move |req| f(shared.clone(), req));
     // Static paths in this module are unique and never conflict with other plugins.
-    drop(router.register_async_route("pi.providers", method, primary, Arc::clone(&handler)));
-    if let Some(rest) = primary.strip_prefix(BASE_PREFIX) {
-        let compat = format!("{OLD_BASE_PREFIX}{rest}");
-        drop(router.register_async_route("pi.providers", method, &compat, handler));
-    }
+    drop(router.register_async_route("pi.providers", method, primary, handler));
 }
 
-/// Mounts all `/_pi-roam/providers/*` (and `/_p4/providers/*`) routes on `router`.
+/// Mounts all `/_ultron-roam/providers/*` routes on `router`.
 pub fn register_provider_routes(router: &HttpRouter, identity: Arc<IdentityStore>, providers: Arc<ProviderRegistry>) {
     let ctx = ProviderHttpCtx { identity, providers };
     let routes: &[(&str, &str, CtxHandler)] = &[

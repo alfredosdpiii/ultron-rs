@@ -55,7 +55,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -128,7 +128,7 @@ try {
 
 	await waitForHealth(baseUrl);
 
-	const listRes = await fetch(`${baseUrl}/_pi-roam/plugins/third-party`);
+	const listRes = await fetch(`${baseUrl}/_ultron-roam/plugins/third-party`);
 	assert.equal(listRes.status, 200);
 	const listJson = await listRes.json();
 	assert.equal(listJson.plugins.length, 1);
@@ -140,7 +140,7 @@ try {
 	const pageErrors = [];
 	page.on("pageerror", (err) => pageErrors.push(String(err)));
 
-	await page.goto(`${baseUrl}/_pi-roam/plugins/acme.live/view`, { waitUntil: "networkidle" });
+	await page.goto(`${baseUrl}/_ultron-roam/plugins/acme.live/view`, { waitUntil: "networkidle" });
 	await page.waitForFunction(() => document.querySelector("main")?.dataset.renderCount === "1");
 
 	const initialCount = await page.textContent('[data-testid="count"]');

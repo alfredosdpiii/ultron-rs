@@ -57,7 +57,7 @@ const WORKSPACE_PATTERNS = [/^\/fixture\/([a-z0-9-]+)$/, /^\/w\/([a-z0-9-]+)(?:\
 const WORKSPACE_SCOPE_KIND: RouteScopeKind = "workspace";
 const ROOT_SCOPE_KIND: RouteScopeKind = "root";
 const KNOWN_FIXTURE_IDS = new Set(["alpha", "beta"]);
-const NON_SPA_PREFIXES = ["/_pi-roam/", "/_chord/", "/assets/"] as const;
+const NON_SPA_PREFIXES = ["/_ultron-roam/", "/_chord/", "/assets/"] as const;
 
 export function canonicalizeRoamPath(raw: string): string {
 	const stripped = (raw || "/").split("?")[0]?.split("#")[0] ?? "/";

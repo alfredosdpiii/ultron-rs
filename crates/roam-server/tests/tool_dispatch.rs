@@ -887,7 +887,7 @@ async fn http_routes_primary_and_p4_mirror_authenticated() {
     assert_eq!(unauth_status, 401);
 
     let tok = Some(issued.token.as_str());
-    for path in [TOOLS_DECLARATIONS_PATH, "/_p4/tools/declarations"] {
+    for path in [TOOLS_DECLARATIONS_PATH, "/_ultron-roam/tools/declarations"] {
         let (status, body) = http_json_call(addr, "GET", path, tok, b"").await;
         assert_eq!(status, 200);
         assert_eq!(body["ok"], true);
@@ -916,7 +916,7 @@ async fn http_routes_primary_and_p4_mirror_authenticated() {
     let (r_status, r_body) = http_json_call(
         addr,
         "POST",
-        "/_p4/tools/read",
+        "/_ultron-roam/tools/read",
         tok,
         &serde_json::to_vec(&json!({
             "sessionId": "sess-http",
@@ -949,7 +949,7 @@ async fn http_routes_primary_and_p4_mirror_authenticated() {
     let (b_status, b_body) = http_json_call(
         addr,
         "POST",
-        "/_p4/tools/bash",
+        "/_ultron-roam/tools/bash",
         tok,
         &serde_json::to_vec(&json!({
             "sessionId": "sess-http",

@@ -474,7 +474,7 @@ async fn booted_server_http_auth_and_mirrored_routes() {
 
     let (st_unauth_primary, _) = http_json(port, "GET", CHILDREN_LIST_PATH, None, None).await;
     assert_eq!(st_unauth_primary, 401);
-    let p4_list = CHILDREN_LIST_PATH.replace("/_pi-roam/", "/_p4/");
+    let p4_list = CHILDREN_LIST_PATH.to_owned();
     let (st_unauth_p4, _) = http_json(port, "GET", &p4_list, None, None).await;
     assert_eq!(st_unauth_p4, 401);
 
@@ -506,10 +506,7 @@ async fn booted_server_http_auth_and_mirrored_routes() {
     assert_eq!(st_start, 200, "start failed: {body_start}");
     let child_id = body_start["child"]["childId"].as_str().expect("childId").to_owned();
 
-    let p4_progress = format!(
-        "{}?childId={child_id}",
-        CHILDREN_PROGRESS_PATH.replace("/_pi-roam/", "/_p4/")
-    );
+    let p4_progress = format!("{}?childId={child_id}", CHILDREN_PROGRESS_PATH.to_owned());
     let (st_prog, body_prog) = http_json(port, "GET", &p4_progress, Some(tok), None).await;
     assert_eq!(st_prog, 200, "p4 progress failed: {body_prog}");
     assert_eq!(body_prog["progress"]["state"], "running");
@@ -524,7 +521,7 @@ async fn booted_server_http_auth_and_mirrored_routes() {
     .await;
     assert_eq!(st_cancel, 200);
 
-    let p4_collect = CHILDREN_COLLECT_PATH.replace("/_pi-roam/", "/_p4/");
+    let p4_collect = CHILDREN_COLLECT_PATH.to_owned();
     let (st_col, body_col) = http_json(
         port,
         "POST",

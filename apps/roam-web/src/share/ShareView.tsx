@@ -41,7 +41,7 @@ export function ShareView({
 	const refresh = async (): Promise<void> => {
 		const res = await apiRequest<ShareState>(
 			"GET",
-			`/_pi-roam/share/state?objectId=${encodeURIComponent(objectId)}`,
+			`/_ultron-roam/share/state?objectId=${encodeURIComponent(objectId)}`,
 		);
 		if (!res.ok) {
 			setView((prev) => reconcileBackNavigation(prev, null, res.message));
@@ -80,7 +80,7 @@ export function ShareView({
 	});
 
 	const grantElevation = async (): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/elevation/grant", { ttlMs: 300000 });
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/elevation/grant", { ttlMs: 300000 });
 		if (res.ok) {
 			setNotice("Elevation unlocked.");
 			setError(null);
@@ -91,7 +91,7 @@ export function ShareView({
 	};
 
 	const createGroup = async (): Promise<void> => {
-		const res = await apiRequest<{ readonly id: string }>("POST", "/_pi-roam/share/groups", { name: groupName });
+		const res = await apiRequest<{ readonly id: string }>("POST", "/_ultron-roam/share/groups", { name: groupName });
 		if (!res.ok) {
 			setError(res.message);
 			return;
@@ -106,7 +106,7 @@ export function ShareView({
 	};
 
 	const setGroupMembership = async (add: boolean): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/share/groups/members", {
+		const res = await apiRequest("POST", "/_ultron-roam/share/groups/members", {
 			groupId: memberGroupId,
 			personId: memberPersonId,
 			add,
@@ -122,7 +122,7 @@ export function ShareView({
 
 	const submitGrant = async (): Promise<void> => {
 		if (!view || view.access !== "granted") return;
-		const res = await apiRequest("POST", "/_pi-roam/share/grants", {
+		const res = await apiRequest("POST", "/_ultron-roam/share/grants", {
 			objectId,
 			targetKind: grantTargetKind,
 			targetId: grantTargetId,
@@ -139,7 +139,7 @@ export function ShareView({
 	};
 
 	const revokeGrant = async (targetKind: "person" | "group", targetId: string): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/share/grants/revoke", {
+		const res = await apiRequest("POST", "/_ultron-roam/share/grants/revoke", {
 			objectId,
 			targetKind,
 			targetId,
@@ -162,7 +162,7 @@ export function ShareView({
 				return;
 			}
 		}
-		const res = await apiRequest("POST", "/_pi-roam/share/override", {
+		const res = await apiRequest("POST", "/_ultron-roam/share/override", {
 			objectId,
 			key: overrideKey,
 			value: overrideVal,
@@ -185,7 +185,7 @@ export function ShareView({
 			setError(elev.reason ?? "Elevation required");
 			return;
 		}
-		const res = await apiRequest("POST", "/_pi-roam/share/private", {
+		const res = await apiRequest("POST", "/_ultron-roam/share/private", {
 			objectId,
 			isPrivate: nextPrivate,
 		});
@@ -199,7 +199,7 @@ export function ShareView({
 	};
 
 	const mintInvite = async (): Promise<void> => {
-		const res = await apiRequest<{ readonly url: string }>("POST", "/_pi-roam/share/invites", {
+		const res = await apiRequest<{ readonly url: string }>("POST", "/_ultron-roam/share/invites", {
 			objectId,
 			role: inviteRole,
 		});
@@ -215,7 +215,7 @@ export function ShareView({
 	};
 
 	const submitAccessRequest = async (): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/share/requests", {
+		const res = await apiRequest("POST", "/_ultron-roam/share/requests", {
 			action: "request",
 			objectId,
 			role: "viewer",
@@ -231,7 +231,7 @@ export function ShareView({
 	};
 
 	const resolveRequest = async (requestId: string, action: "approve" | "deny"): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/share/requests", { action, requestId });
+		const res = await apiRequest("POST", "/_ultron-roam/share/requests", { action, requestId });
 		if (!res.ok) {
 			setError(res.message);
 			return;

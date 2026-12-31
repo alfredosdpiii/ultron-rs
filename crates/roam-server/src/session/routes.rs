@@ -1,13 +1,11 @@
-//! Authenticated HTTP routes (`/_pi-roam/sessions/*`, mirrored under `/_p4/sessions/*`).
+//! Authenticated HTTP routes (`/_ultron-roam/sessions/*`.
 
 use super::manager::SessionWorkspaceManager;
 use super::types::{
     CreateSessionInput, ForkSessionInput, MoveSessionInput, SessionAccessAction, SessionDefaults, SessionRecord,
     SessionWorkspaceError, SubmitPromptInput, UpdateSessionSettingsInput,
 };
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse, RouteHandler,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse, RouteHandler};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{AuthSession, wall_now_ms};
 use serde::Deserialize;
@@ -16,24 +14,24 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const SESSIONS_BASE_PATH: &str = "/_pi-roam/sessions";
-pub const SESSIONS_DEFAULTS_PATH: &str = "/_pi-roam/sessions/defaults";
-pub const SESSIONS_ITEM_PATH: &str = "/_pi-roam/sessions/:id";
-pub const SESSIONS_HISTORY_PATH: &str = "/_pi-roam/sessions/:id/history";
-pub const SESSIONS_RESUME_PATH: &str = "/_pi-roam/sessions/:id/resume";
-pub const SESSIONS_FORK_PATH: &str = "/_pi-roam/sessions/:id/fork";
-pub const SESSIONS_SUBMIT_PATH: &str = "/_pi-roam/sessions/:id/submit";
-pub const SESSIONS_QUEUE_PATH: &str = "/_pi-roam/sessions/:id/queue";
-pub const SESSIONS_CANCEL_PATH: &str = "/_pi-roam/sessions/:id/cancel";
-pub const SESSIONS_SETTINGS_PATH: &str = "/_pi-roam/sessions/:id/settings";
-pub const SESSIONS_RENAME_PATH: &str = "/_pi-roam/sessions/:id/rename";
-pub const SESSIONS_ARCHIVE_PATH: &str = "/_pi-roam/sessions/:id/archive";
-pub const SESSIONS_RESTORE_PATH: &str = "/_pi-roam/sessions/:id/restore";
-pub const SESSIONS_MOVE_PATH: &str = "/_pi-roam/sessions/:id/move";
-pub const SESSIONS_REMOVE_PATH: &str = "/_pi-roam/sessions/:id/remove";
-pub const SESSIONS_HOLDS_PATH: &str = "/_pi-roam/sessions/:id/holds";
-pub const SESSIONS_APPLY_PATH: &str = "/_pi-roam/sessions/:id/apply";
-pub const SESSIONS_ACCESS_PATH: &str = "/_pi-roam/sessions/:id/access";
+pub const SESSIONS_BASE_PATH: &str = "/_ultron-roam/sessions";
+pub const SESSIONS_DEFAULTS_PATH: &str = "/_ultron-roam/sessions/defaults";
+pub const SESSIONS_ITEM_PATH: &str = "/_ultron-roam/sessions/:id";
+pub const SESSIONS_HISTORY_PATH: &str = "/_ultron-roam/sessions/:id/history";
+pub const SESSIONS_RESUME_PATH: &str = "/_ultron-roam/sessions/:id/resume";
+pub const SESSIONS_FORK_PATH: &str = "/_ultron-roam/sessions/:id/fork";
+pub const SESSIONS_SUBMIT_PATH: &str = "/_ultron-roam/sessions/:id/submit";
+pub const SESSIONS_QUEUE_PATH: &str = "/_ultron-roam/sessions/:id/queue";
+pub const SESSIONS_CANCEL_PATH: &str = "/_ultron-roam/sessions/:id/cancel";
+pub const SESSIONS_SETTINGS_PATH: &str = "/_ultron-roam/sessions/:id/settings";
+pub const SESSIONS_RENAME_PATH: &str = "/_ultron-roam/sessions/:id/rename";
+pub const SESSIONS_ARCHIVE_PATH: &str = "/_ultron-roam/sessions/:id/archive";
+pub const SESSIONS_RESTORE_PATH: &str = "/_ultron-roam/sessions/:id/restore";
+pub const SESSIONS_MOVE_PATH: &str = "/_ultron-roam/sessions/:id/move";
+pub const SESSIONS_REMOVE_PATH: &str = "/_ultron-roam/sessions/:id/remove";
+pub const SESSIONS_HOLDS_PATH: &str = "/_ultron-roam/sessions/:id/holds";
+pub const SESSIONS_APPLY_PATH: &str = "/_ultron-roam/sessions/:id/apply";
+pub const SESSIONS_ACCESS_PATH: &str = "/_ultron-roam/sessions/:id/access";
 
 type SyncHandlerFn =
     fn(&SessionWorkspaceManager, AuthSession, AdmittedHttpRequest) -> Result<RoamHttpResponse, SessionWorkspaceError>;
@@ -122,10 +120,7 @@ fn register_async_pair<F, Fut>(
         let m = Arc::clone(&manager);
         Box::pin(f(m, req))
     });
-    drop(router.register_async_route("pi.sessions", method, path, Arc::clone(&handler)));
-    if let Some(suffix) = path.strip_prefix(BASE_PREFIX) {
-        drop(router.register_async_route("pi.sessions", method, &format!("{OLD_BASE_PREFIX}{suffix}"), handler));
-    }
+    drop(router.register_async_route("pi.sessions", method, path, handler));
 }
 
 fn ep_list(
@@ -378,10 +373,7 @@ fn parse_body<T: DeserializeOwned>(req: &AdmittedHttpRequest) -> Result<T, Sessi
 }
 
 fn session_id_from_path(path: &str) -> Result<String, SessionWorkspaceError> {
-    let rest = path
-        .strip_prefix("/_pi-roam/sessions/")
-        .or_else(|| path.strip_prefix("/_p4/sessions/"))
-        .unwrap_or("");
+    let rest = path.strip_prefix("/_ultron-roam/sessions/").unwrap_or("");
     let seg = rest.split('/').next().unwrap_or("").trim();
     if seg.is_empty() {
         Err(SessionWorkspaceError::InvalidInput(

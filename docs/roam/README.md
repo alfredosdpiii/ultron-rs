@@ -1,6 +1,6 @@
-# Pi Roam Standalone Installation
+# Ultron Roam Standalone Installation
 
-Pi Roam ships as a self-contained installation providing both `ultron roam` and `ultron-roam` alongside all 44 in-process built-in Rust facets, built web/PWA assets, the pinned Node SDK for third-party v1 JS/TS plugins, the embedded `quickjs-wasi` (`3.6.2`) WASM runtime, JSON schemas, and license notices.
+Ultron Roam ships as a self-contained installation providing both `ultron roam` and `ultron-roam` alongside all 44 in-process built-in Rust facets, built web/PWA assets, the pinned Node SDK for third-party v1 JS/TS plugins, the embedded `quickjs-wasi` (`3.6.2`) WASM runtime, JSON schemas, and license notices.
 
 ## Installing from a Release Bundle
 
@@ -68,4 +68,4 @@ When `ROAM_WEB_DIST_DIR` is unset, `ultron-roam` automatically discovers `<exe_d
 
 - Ordinary `ultron` commands and `ultron --version` remain unchanged.
 - `apps/workbench` is completely independent and unaffected by Roam installation or runtime state.
-- Roam stores state under parallel OS roots (`ultron/roam/...`) and never modifies live upstream `pi-roam` directories unless `ultron-roam migrate` is explicitly invoked.
+- Roam stores state under parallel OS roots (`ultron/roam/...`) and never modifies live upstream `ultron-roam` directories unless `ultron-roam migrate` is explicitly invoked.

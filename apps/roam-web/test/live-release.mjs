@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -225,7 +225,7 @@ try {
 			await page.goto(redeemUrl, { waitUntil: "domcontentloaded" });
 			await page.waitForFunction(() => window.__roamAuthState && window.__roamAuthState.ok === true);
 			assert.ok(!page.url().includes("token="), "redeem page must scrub owner token from URL bar");
-			const storedToken = await page.evaluate(() => window.localStorage.getItem("pi.roam.token"));
+			const storedToken = await page.evaluate(() => window.localStorage.getItem("ultron.roam.token"));
 			assert.ok(storedToken && storedToken.length > 8, "redeem must persist session token in localStorage");
 
 			await page.goto(`${baseUrl}/`, { waitUntil: "domcontentloaded" });
@@ -240,7 +240,7 @@ try {
 			const htmlLang = await page.evaluate(() => document.documentElement.lang || "");
 			assert.ok(htmlLang.length > 0 || (await page.textContent("body"))?.length > 0);
 
-			const createRes = await fetch(`${baseUrl}/_pi-roam/widgets/create`, {
+			const createRes = await fetch(`${baseUrl}/_ultron-roam/widgets/create`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json", "x-roam-principal": "owner" },
 				body: JSON.stringify({ widgetId: "release-widget", title: "Release Widget", html: RELEASE_WIDGET_HTML }),

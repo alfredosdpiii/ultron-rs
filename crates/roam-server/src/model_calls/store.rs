@@ -166,7 +166,7 @@ impl ModelCallStore {
         }
 
         Ok(ImageBlobRef {
-            url_path: format!("/_pi-roam/model-calls/blobs?sha256={sha256}"),
+            url_path: format!("/_ultron-roam/model-calls/blobs?sha256={sha256}"),
             sha256,
             mime_type: mime_type.to_owned(),
             byte_len: bytes.len(),

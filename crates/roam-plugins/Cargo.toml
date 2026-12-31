@@ -1,7 +1,7 @@
 [package]
 name = "ultron-roam-plugins"
 version.workspace = true
-description = "Zero-unsafe build-time builtin plugin directory scanner and in-process facet runtime for Pi Roam"
+description = "Zero-unsafe build-time builtin plugin directory scanner and in-process facet runtime for Ultron Roam"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

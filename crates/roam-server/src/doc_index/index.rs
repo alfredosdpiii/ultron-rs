@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 pub const BUILTIN_DOC_IDS: &[&str] = &[
-    "pi:pi-roam",
+    "ultron:ultron-roam",
     "pi:prompt",
     "pi:docs",
     "pi:plugins",
@@ -29,9 +29,9 @@ struct BuiltinDoc {
 
 const BUILTIN_DOCS: &[BuiltinDoc] = &[
     BuiltinDoc {
-        id: "pi:pi-roam",
+        id: "ultron:ultron-roam",
         scope: DocScope::BuiltinTopic,
-        content: "# Pi Roam Overview\n\nPi Roam runs persistent sessions across local and remote machines with plugin capabilities.\n\n## Architecture\n\nServer facets coordinate state, auth, and routing while worker facets execute tools.\n\n## Docs Navigation\n\nStart with `docs_list`, inspect headings with `docs_outline`, and fetch focused sections with `docs_section`.\n",
+        content: "# Ultron Roam Overview\n\nUltron Roam runs persistent sessions across local and remote machines with plugin capabilities.\n\n## Architecture\n\nServer facets coordinate state, auth, and routing while worker facets execute tools.\n\n## Docs Navigation\n\nStart with `docs_list`, inspect headings with `docs_outline`, and fetch focused sections with `docs_section`.\n",
     },
     BuiltinDoc {
         id: "pi:prompt",

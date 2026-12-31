@@ -1,4 +1,4 @@
-//! Authenticated HTTP routes (`/_pi-roam/radius/*`, mirrored under `/_p4/radius/*`)
+//! Authenticated HTTP routes (`/_ultron-roam/radius/*`
 //! and local control socket command dispatch (`radius.*`).
 
 use crate::forward::types::ForwardVisibility;
@@ -18,32 +18,32 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const RADIUS_STATUS_PATH: &str = "/_pi-roam/radius/status";
-pub const RADIUS_LOGIN_START_PATH: &str = "/_pi-roam/radius/login/start";
-pub const RADIUS_LOGIN_CALLBACK_PATH: &str = "/_pi-roam/radius/login/callback";
-pub const RADIUS_INSTALLATION_PATH: &str = "/_pi-roam/radius/installation";
-pub const RADIUS_ADDRESSES_PATH: &str = "/_pi-roam/radius/addresses";
-pub const RADIUS_INVITE_ADMIT_PATH: &str = "/_pi-roam/radius/invites/admit";
-pub const RADIUS_INVITE_REVOKE_PATH: &str = "/_pi-roam/radius/invites/revoke";
-pub const RADIUS_RELAY_CONNECT_PATH: &str = "/_pi-roam/radius/relay/connect";
-pub const RADIUS_RELAY_DISCONNECT_PATH: &str = "/_pi-roam/radius/relay/disconnect";
-pub const RADIUS_LOGOUT_PATH: &str = "/_pi-roam/radius/logout";
-pub const RADIUS_REMOTE_AUTHORIZE_PATH: &str = "/_pi-roam/radius/remote/authorize";
-pub const RADIUS_SERVICES_CATALOG_PATH: &str = "/_pi-roam/radius/services/catalog";
-pub const RADIUS_SERVICES_BILLING_PATH: &str = "/_pi-roam/radius/services/billing";
-pub const RADIUS_SERVICES_POLICY_PATH: &str = "/_pi-roam/radius/services/policy";
-pub const RADIUS_SERVICES_MACHINE_SELECT_PATH: &str = "/_pi-roam/radius/services/machine/select";
-pub const RADIUS_SERVICES_MACHINE_ALLOCATE_PATH: &str = "/_pi-roam/radius/services/machine/allocate";
-pub const RADIUS_SERVICES_MACHINE_ATTACH_PATH: &str = "/_pi-roam/radius/services/machine/attach";
-pub const RADIUS_SERVICES_MACHINE_SUSPEND_PATH: &str = "/_pi-roam/radius/services/machine/suspend";
-pub const RADIUS_SERVICES_MACHINE_DELETE_PATH: &str = "/_pi-roam/radius/services/machine/delete";
-pub const RADIUS_SERVICES_FILES_OP_PATH: &str = "/_pi-roam/radius/services/files/op";
-pub const RADIUS_SERVICES_MODELS_CALL_PATH: &str = "/_pi-roam/radius/services/models/call";
-pub const RADIUS_SERVICES_MCP_CALL_PATH: &str = "/_pi-roam/radius/services/mcp/call";
-pub const RADIUS_SERVICES_TERMINALS_RECONNECT_PATH: &str = "/_pi-roam/radius/services/terminals/reconnect";
-pub const RADIUS_SERVICES_FORWARDS_OPEN_PATH: &str = "/_pi-roam/radius/services/forwards/open";
-pub const RADIUS_SERVICES_FORWARDS_WITHDRAW_PATH: &str = "/_pi-roam/radius/services/forwards/withdraw";
-pub const RADIUS_SERVICES_TEARDOWN_PATH: &str = "/_pi-roam/radius/services/teardown";
+pub const RADIUS_STATUS_PATH: &str = "/_ultron-roam/radius/status";
+pub const RADIUS_LOGIN_START_PATH: &str = "/_ultron-roam/radius/login/start";
+pub const RADIUS_LOGIN_CALLBACK_PATH: &str = "/_ultron-roam/radius/login/callback";
+pub const RADIUS_INSTALLATION_PATH: &str = "/_ultron-roam/radius/installation";
+pub const RADIUS_ADDRESSES_PATH: &str = "/_ultron-roam/radius/addresses";
+pub const RADIUS_INVITE_ADMIT_PATH: &str = "/_ultron-roam/radius/invites/admit";
+pub const RADIUS_INVITE_REVOKE_PATH: &str = "/_ultron-roam/radius/invites/revoke";
+pub const RADIUS_RELAY_CONNECT_PATH: &str = "/_ultron-roam/radius/relay/connect";
+pub const RADIUS_RELAY_DISCONNECT_PATH: &str = "/_ultron-roam/radius/relay/disconnect";
+pub const RADIUS_LOGOUT_PATH: &str = "/_ultron-roam/radius/logout";
+pub const RADIUS_REMOTE_AUTHORIZE_PATH: &str = "/_ultron-roam/radius/remote/authorize";
+pub const RADIUS_SERVICES_CATALOG_PATH: &str = "/_ultron-roam/radius/services/catalog";
+pub const RADIUS_SERVICES_BILLING_PATH: &str = "/_ultron-roam/radius/services/billing";
+pub const RADIUS_SERVICES_POLICY_PATH: &str = "/_ultron-roam/radius/services/policy";
+pub const RADIUS_SERVICES_MACHINE_SELECT_PATH: &str = "/_ultron-roam/radius/services/machine/select";
+pub const RADIUS_SERVICES_MACHINE_ALLOCATE_PATH: &str = "/_ultron-roam/radius/services/machine/allocate";
+pub const RADIUS_SERVICES_MACHINE_ATTACH_PATH: &str = "/_ultron-roam/radius/services/machine/attach";
+pub const RADIUS_SERVICES_MACHINE_SUSPEND_PATH: &str = "/_ultron-roam/radius/services/machine/suspend";
+pub const RADIUS_SERVICES_MACHINE_DELETE_PATH: &str = "/_ultron-roam/radius/services/machine/delete";
+pub const RADIUS_SERVICES_FILES_OP_PATH: &str = "/_ultron-roam/radius/services/files/op";
+pub const RADIUS_SERVICES_MODELS_CALL_PATH: &str = "/_ultron-roam/radius/services/models/call";
+pub const RADIUS_SERVICES_MCP_CALL_PATH: &str = "/_ultron-roam/radius/services/mcp/call";
+pub const RADIUS_SERVICES_TERMINALS_RECONNECT_PATH: &str = "/_ultron-roam/radius/services/terminals/reconnect";
+pub const RADIUS_SERVICES_FORWARDS_OPEN_PATH: &str = "/_ultron-roam/radius/services/forwards/open";
+pub const RADIUS_SERVICES_FORWARDS_WITHDRAW_PATH: &str = "/_ultron-roam/radius/services/forwards/withdraw";
+pub const RADIUS_SERVICES_TEARDOWN_PATH: &str = "/_ultron-roam/radius/services/teardown";
 
 type RadiusRouteFn = fn(&Arc<RadiusService>, &AdmittedHttpRequest) -> Result<Value, RadiusError>;
 

@@ -43,7 +43,7 @@ test("parseWidgetFrameMessage enforces channel, bounds, and redaction", () => {
 		channel: BRIDGE_CHANNEL,
 		kind: "error",
 		source: "blocked",
-		text: "CSP blocked http://127.0.0.1:8799/_pi-roam/widgets/frame/w1/1/SECRET_TOKEN_123",
+		text: "CSP blocked http://127.0.0.1:8799/_ultron-roam/widgets/frame/w1/1/SECRET_TOKEN_123",
 	});
 	assert.ok(errMsg && errMsg.kind === "error");
 	assert.equal(errMsg.report.kind, "blocked");
@@ -121,8 +121,8 @@ test("downloadName, withinSend, and redactWidgetUrl enforce safety invariants", 
 	assert.equal(withinSend("a".repeat(SEND_MAX)), true);
 	assert.equal(withinSend("a".repeat(SEND_MAX + 1)), false);
 	const redacted = redactWidgetUrl(
-		"Error at http://127.0.0.1:8799/_p4/widgets/frame/myw/2/TOK_ABC:9:2",
-		"http://127.0.0.1:8799/_p4/widgets/frame/myw/2/TOK_ABC",
+		"Error at http://127.0.0.1:8799/_ultron-roam/widgets/frame/myw/2/TOK_ABC:9:2",
+		"http://127.0.0.1:8799/_ultron-roam/widgets/frame/myw/2/TOK_ABC",
 	);
 	assert.equal(redacted, "Error at widget:9:2");
 });

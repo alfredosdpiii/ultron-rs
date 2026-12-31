@@ -3,7 +3,7 @@
 
 use super::upload::{ConflictPolicy, UploadManager, UploadStartRequest};
 use super::watch::{DirectoryWatchHub, DirectoryWatchNotice};
-use crate::http::{AdmittedHttpRequest, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse, RouteHandler};
+use crate::http::{AdmittedHttpRequest, HttpRouter, RoamHttpResponse, RouteHandler};
 use crate::machine::file_stream::{
     DEFAULT_PREVIEW_BYTES, DEFAULT_STREAM_CHUNK_BYTES, DEFAULT_WINDOW_LIMIT, FileStreamContext, FileStreamError,
     FileStreamScope, ListWindowQuery, UNTRUSTED_PREVIEW_CSP, WorkGrantChecker, WorkGrantRegistry, list_window,
@@ -20,18 +20,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-pub const FILES_LIST_PATH: &str = "/_pi-roam/files/list";
-pub const FILES_MENTIONS_PATH: &str = "/_pi-roam/files/mentions";
-pub const FILES_PREVIEW_PATH: &str = "/_pi-roam/files/preview";
-pub const FILES_DOWNLOAD_PATH: &str = "/_pi-roam/files/download";
-pub const FILES_RAW_PATH: &str = "/_pi-roam/files/raw";
-pub const FILES_EVENTS_PATH: &str = "/_pi-roam/files/events";
-pub const FILES_UPLOAD_START_PATH: &str = "/_pi-roam/files/uploads/start";
-pub const FILES_UPLOAD_CHUNK_PATH: &str = "/_pi-roam/files/uploads/chunk";
-pub const FILES_UPLOAD_FINISH_PATH: &str = "/_pi-roam/files/uploads/finish";
-pub const FILES_UPLOAD_CANCEL_PATH: &str = "/_pi-roam/files/uploads/cancel";
-pub const FILES_GRANT_ISSUE_PATH: &str = "/_pi-roam/files/grants/issue";
-pub const FILES_GRANT_REVOKE_PATH: &str = "/_pi-roam/files/grants/revoke";
+pub const FILES_LIST_PATH: &str = "/_ultron-roam/files/list";
+pub const FILES_MENTIONS_PATH: &str = "/_ultron-roam/files/mentions";
+pub const FILES_PREVIEW_PATH: &str = "/_ultron-roam/files/preview";
+pub const FILES_DOWNLOAD_PATH: &str = "/_ultron-roam/files/download";
+pub const FILES_RAW_PATH: &str = "/_ultron-roam/files/raw";
+pub const FILES_EVENTS_PATH: &str = "/_ultron-roam/files/events";
+pub const FILES_UPLOAD_START_PATH: &str = "/_ultron-roam/files/uploads/start";
+pub const FILES_UPLOAD_CHUNK_PATH: &str = "/_ultron-roam/files/uploads/chunk";
+pub const FILES_UPLOAD_FINISH_PATH: &str = "/_ultron-roam/files/uploads/finish";
+pub const FILES_UPLOAD_CANCEL_PATH: &str = "/_ultron-roam/files/uploads/cancel";
+pub const FILES_GRANT_ISSUE_PATH: &str = "/_ultron-roam/files/grants/issue";
+pub const FILES_GRANT_REVOKE_PATH: &str = "/_ultron-roam/files/grants/revoke";
 
 pub const HEADER_MACHINE_ID: &str = "x-roam-machine-id";
 pub const HEADER_SIGN_IN: &str = "x-roam-sign-in";
@@ -189,11 +189,7 @@ pub fn register_transfer_routes(router: &HttpRouter, service: Arc<TransferServic
         let svc = Arc::clone(&s);
         Box::pin(async move { handle_events(&svc, &req).await })
     });
-    drop(router.register_async_route("pi.files", "GET", FILES_EVENTS_PATH, Arc::clone(&events_handler)));
-    if let Some(suffix) = FILES_EVENTS_PATH.strip_prefix(BASE_PREFIX) {
-        let legacy = format!("{OLD_BASE_PREFIX}{suffix}");
-        drop(router.register_async_route("pi.files", "GET", &legacy, events_handler));
-    }
+    drop(router.register_async_route("pi.files", "GET", FILES_EVENTS_PATH, events_handler));
 }
 
 fn handle_list(service: &TransferService, req: &AdmittedHttpRequest) -> RoamHttpResponse {

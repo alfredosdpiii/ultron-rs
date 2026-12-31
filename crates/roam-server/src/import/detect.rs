@@ -54,7 +54,7 @@ pub fn refuse_pre_reset_data(data_dir: &Path) -> Result<(), MigrateError> {
         SourceVersionClass::SupportedPreReset { .. } | SourceVersionClass::BehindPreReset { .. } => {
             let dir = data_dir.display().to_string();
             let message = format!(
-                "ultron-roam: {dir} holds data from before Pi Roam's v1 reset: convert it first with `ultron roam migrate` or `ultron-roam migrate` (your original data is kept beside it as <data>.pre-reset-<time>)"
+                "ultron-roam: {dir} holds data from before Ultron Roam's v1 reset: convert it first with `ultron roam migrate` or `ultron-roam migrate` (your original data is kept beside it as <data>.pre-reset-<time>)"
             );
             Err(MigrateError::PreResetData { data_dir: dir, message })
         }

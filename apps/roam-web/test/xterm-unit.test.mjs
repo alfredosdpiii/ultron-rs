@@ -68,7 +68,7 @@ describe("xterm ansi & buffer model", () => {
 		assert.equal(sanitizeClipboardPaste("echo \x1b]52;c;bad\x07hi\n"), "echo ]52;c;badhi\n");
 
 		const wsUrl = buildTerminalWsUrl("http://127.0.0.1:4100", "term-1", "tkt-9", 42, 80, 24);
-		assert.ok(wsUrl.startsWith("ws://127.0.0.1:4100/_pi-roam/terminals/ws?"));
+		assert.ok(wsUrl.startsWith("ws://127.0.0.1:4100/_ultron-roam/terminals/ws?"));
 		assert.ok(wsUrl.includes("id=term-1"));
 		assert.ok(wsUrl.includes("ticket=tkt-9"));
 		assert.ok(wsUrl.includes("afterSeq=42"));

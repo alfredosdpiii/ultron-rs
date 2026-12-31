@@ -1,10 +1,8 @@
-//! Authenticated HTTP routes for scoped Python RLM under `/_pi-roam/harness/rlm/*` (mirrored under `/_p4/harness/rlm/*`).
+//! Authenticated HTTP routes for scoped Python RLM under `/_ultron-roam/harness/rlm/*`.
 
 use super::gate::RlmCapabilityPolicy;
 use super::{RlmError, RlmExecuteRequest, ScopedRlmManager};
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
 use crate::things_admin::ShareRole;
@@ -13,12 +11,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub const HARNESS_RLM_EXECUTE_PATH: &str = "/_pi-roam/harness/rlm/execute";
-pub const HARNESS_RLM_CANCEL_PATH: &str = "/_pi-roam/harness/rlm/cancel";
-pub const HARNESS_RLM_RESTART_PATH: &str = "/_pi-roam/harness/rlm/restart";
-pub const HARNESS_RLM_STATUS_PATH: &str = "/_pi-roam/harness/rlm/status";
-pub const HARNESS_RLM_HANDLES_PATH: &str = "/_pi-roam/harness/rlm/handles";
-pub const HARNESS_RLM_HANDLE_BY_ID_PATH: &str = "/_pi-roam/harness/rlm/handles/:id";
+pub const HARNESS_RLM_EXECUTE_PATH: &str = "/_ultron-roam/harness/rlm/execute";
+pub const HARNESS_RLM_CANCEL_PATH: &str = "/_ultron-roam/harness/rlm/cancel";
+pub const HARNESS_RLM_RESTART_PATH: &str = "/_ultron-roam/harness/rlm/restart";
+pub const HARNESS_RLM_STATUS_PATH: &str = "/_ultron-roam/harness/rlm/status";
+pub const HARNESS_RLM_HANDLES_PATH: &str = "/_ultron-roam/harness/rlm/handles";
+pub const HARNESS_RLM_HANDLE_BY_ID_PATH: &str = "/_ultron-roam/harness/rlm/handles/:id";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,11 +85,7 @@ fn extract_handle_id(req: &AdmittedHttpRequest) -> Option<String> {
 }
 
 fn register_mirrored(router: &HttpRouter, method: &str, primary_path: &str, handler: AsyncRouteHandler) {
-    let _ = router.register_async_route("pi.harness.rlm", method, primary_path, Arc::clone(&handler));
-    if let Some(suffix) = primary_path.strip_prefix(BASE_PREFIX) {
-        let compat_path = format!("{OLD_BASE_PREFIX}{suffix}");
-        let _ = router.register_async_route("pi.harness.rlm", method, &compat_path, handler);
-    }
+    let _ = router.register_async_route("pi.harness.rlm", method, primary_path, handler);
 }
 
 async fn handle_execute(
@@ -210,7 +204,7 @@ where
     Arc::new(move |req| Box::pin(f(req, Arc::clone(&mgr), id.clone())))
 }
 
-/// Mounts `/_pi-roam/harness/rlm/*` and `/_p4/harness/rlm/*` routes on `router`.
+/// Mounts `/_ultron-roam/harness/rlm/*` routes on `router`.
 pub fn mount_rlm_routes(router: &HttpRouter, manager: Arc<ScopedRlmManager>, identity: Option<Arc<IdentityStore>>) {
     register_mirrored(
         router,

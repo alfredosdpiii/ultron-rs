@@ -81,7 +81,7 @@ impl BuiltInServerRuntimeFacet for McpServerFacet {
         )))?;
         Ok(Offers {
             contracts: vec![info_cap],
-            routes: vec!["/_pi-roam/mcp".to_owned()],
+            routes: vec!["/_ultron-roam/mcp".to_owned()],
             registries: vec!["mcp_servers".to_owned()],
         })
     }

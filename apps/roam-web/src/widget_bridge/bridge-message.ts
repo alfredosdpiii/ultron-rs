@@ -20,7 +20,7 @@ export function redactWidgetUrl(text: string, secretHref?: string): string {
 		out = out.split(secretHref).join("widget");
 	}
 	out = out.replace(/https?:\/\/[^\s"'<>)]*\/widgets\/frame\/[^\s"'<>)]*/g, "widget");
-	out = out.replace(/\/(?:_pi-roam|_p4)\/widgets\/frame\/[^\s"'<>)]*/g, "widget");
+	out = out.replace(/\/(?:_ultron-roam|_p4)\/widgets\/frame\/[^\s"'<>)]*/g, "widget");
 	return out.slice(0, ERROR_MAX);
 }
 

@@ -3,7 +3,7 @@ import type { LocaleCatalogBundle } from "../types.ts";
 export const ZH_HANT_BUNDLE: LocaleCatalogBundle = {
 	locale: "zh-Hant",
 	messages: {
-	"pi.shell.brand": "Pi Roam",
+	"pi.shell.brand": "Ultron Roam",
 	"pi.shell.nav.label": "主導覽",
 	"pi.shell.nav.home": "首頁",
 	"pi.shell.nav.files": "檔案",

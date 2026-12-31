@@ -146,7 +146,7 @@ function startStaticServer(port) {
 				res.end(EVIL_SIBLING_HTML);
 				return;
 			}
-			if (url.pathname === "/_pi-roam/base-meta") {
+			if (url.pathname === "/_ultron-roam/base-meta") {
 				res.writeHead(200, { "Content-Type": "application/json" });
 				res.end(JSON.stringify({ baseHash: "e2e", pluginBundleHash: "e2e", generation: 1 }));
 				return;

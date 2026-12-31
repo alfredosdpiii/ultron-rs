@@ -456,7 +456,7 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let (unauth_status, _, _) = http_req(
         port,
         &format!(
-            "GET /_pi-roam/files/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\r\n"
+            "GET /_ultron-roam/files/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\n\r\n"
         ),
     )
     .await;
@@ -465,7 +465,7 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let (st, _, grant_body) = http_req(
         port,
         &format!(
-            "POST /_pi-roam/files/grants/issue HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+            "POST /_ultron-roam/files/grants/issue HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
         ),
     )
     .await;
@@ -480,7 +480,9 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let viewer1 = tokio::spawn(async move {
         http_req(
             port,
-            &format!("GET /_pi-roam/files/events?since=0&waitMs=3000 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{h1}\r\n"),
+            &format!(
+                "GET /_ultron-roam/files/events?since=0&waitMs=3000 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{h1}\r\n"
+            ),
         )
         .await
     });
@@ -488,7 +490,9 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let viewer2 = tokio::spawn(async move {
         http_req(
             port,
-            &format!("GET /_pi-roam/files/events?since=0&waitMs=3000 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{h2}\r\n"),
+            &format!(
+                "GET /_ultron-roam/files/events?since=0&waitMs=3000 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{h2}\r\n"
+            ),
         )
         .await
     });
@@ -504,7 +508,7 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let (s_st, _, s_body) = http_req(
         port,
         &format!(
-            "POST /_pi-roam/files/uploads/start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{start_json}",
+            "POST /_ultron-roam/files/uploads/start HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{start_json}",
             start_json.len()
         ),
     )
@@ -519,7 +523,7 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let (c_st, _, _) = http_req(
         port,
         &format!(
-            "POST /_pi-roam/files/uploads/chunk?uploadId={upload_id}&offset=0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Content-Length: {}\r\n\r\n{chunk}",
+            "POST /_ultron-roam/files/uploads/chunk?uploadId={upload_id}&offset=0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Content-Length: {}\r\n\r\n{chunk}",
             chunk.len()
         ),
     )
@@ -529,7 +533,7 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let (f_st, _, _) = http_req(
         port,
         &format!(
-            "POST /_pi-roam/files/uploads/finish?uploadId={upload_id} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Content-Length: 0\r\n\r\n"
+            "POST /_ultron-roam/files/uploads/finish?uploadId={upload_id} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Content-Length: 0\r\n\r\n"
         ),
     )
     .await;
@@ -547,7 +551,7 @@ async fn live_two_viewer_watch_and_http_isolation_headers_end_to_end() {
     let (d_st, d_head, d_body) = http_req(
         port,
         &format!(
-            "GET /_pi-roam/files/download?path=live-sync.md HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Range: bytes=0-6\r\n\r\n"
+            "GET /_ultron-roam/files/download?path=live-sync.md HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{scope_headers}Range: bytes=0-6\r\n\r\n"
         ),
     )
     .await;

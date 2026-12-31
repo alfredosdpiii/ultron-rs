@@ -13,9 +13,9 @@ export type LoadedFirstRunData = {
 
 export async function loadFirstRunData(): Promise<LoadedFirstRunData> {
 	const [thingsRes, provRes, kindsRes, sessions] = await Promise.all([
-		apiRequest<ThingsSnapshot>("GET", "/_pi-roam/things-admin/snapshot"),
-		apiRequest<{ readonly snapshot: ProviderSnapshot }>("GET", "/_pi-roam/providers/snapshot"),
-		apiRequest<{ readonly kinds: readonly ProviderKindDescriptor[] }>("GET", "/_pi-roam/providers/kinds"),
+		apiRequest<ThingsSnapshot>("GET", "/_ultron-roam/things-admin/snapshot"),
+		apiRequest<{ readonly snapshot: ProviderSnapshot }>("GET", "/_ultron-roam/providers/snapshot"),
+		apiRequest<{ readonly kinds: readonly ProviderKindDescriptor[] }>("GET", "/_ultron-roam/providers/kinds"),
 		listSessions().catch(() => [] as readonly SessionRecord[]),
 	]);
 
@@ -51,7 +51,7 @@ export async function configureLocalProvider(input: {
 	readonly endpointUrl?: string;
 	readonly modelId?: string;
 }): Promise<{ readonly ok: true; readonly accountId: string; readonly modelId: string } | { readonly ok: false; readonly message: string }> {
-	const saveRes = await apiRequest("POST", "/_pi-roam/providers/accounts/api-key", {
+	const saveRes = await apiRequest("POST", "/_ultron-roam/providers/accounts/api-key", {
 		accountId: input.accountId,
 		providerKind: input.providerKind,
 		label: input.label,
@@ -62,7 +62,7 @@ export async function configureLocalProvider(input: {
 		return { ok: false, message: saveRes.message };
 	}
 	const modelId = input.modelId ?? "fixture-model-a";
-	const selRes = await apiRequest("POST", "/_pi-roam/providers/select", {
+	const selRes = await apiRequest("POST", "/_ultron-roam/providers/select", {
 		accountId: input.accountId,
 		modelId,
 	});
@@ -78,7 +78,7 @@ export async function createTourProjectOnServer(
 ): Promise<{ readonly ok: true; readonly id: string; readonly name: string } | { readonly ok: false; readonly message: string }> {
 	const res = await apiRequest<{ readonly object?: { readonly id: string; readonly name: string }; readonly id?: string }>(
 		"POST",
-		"/_pi-roam/things-admin/objects",
+		"/_ultron-roam/things-admin/objects",
 		{
 			name: name.trim(),
 			kind: "project",

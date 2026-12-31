@@ -44,7 +44,7 @@ pub const RESHAPED_JSON_FINGERPRINTS: &[(&str, &str)] = &[
     ("0c9479eabb60661f", "62b0a44088acd60f"),
 ];
 
-/// Returns true if `table_name` belongs to Pi Roam's built-in `pi.` namespace.
+/// Returns true if `table_name` belongs to Ultron Roam's built-in `pi.` namespace.
 pub fn is_builtin_table(table_name: &str) -> bool {
     table_name.starts_with("pi.")
 }

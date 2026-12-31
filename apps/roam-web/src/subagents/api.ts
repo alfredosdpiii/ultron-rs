@@ -44,26 +44,26 @@ type CollectResponse = {
 };
 
 export async function startSubagent(input: StartSubagentInput): Promise<ApiResult<ChildHandle>> {
-	const res = await apiRequest<StartResponse>("POST", "/_pi-roam/children/start", input);
+	const res = await apiRequest<StartResponse>("POST", "/_ultron-roam/children/start", input);
 	if (!res.ok) return res;
 	return { ok: true, status: res.status, data: res.data.child };
 }
 
 export async function listSubagents(parentSessionId?: string): Promise<ApiResult<readonly ChildHandle[]>> {
 	const query = parentSessionId ? `?parentSessionId=${encodeURIComponent(parentSessionId)}` : "";
-	const res = await apiRequest<ListResponse>("GET", `/_pi-roam/children/list${query}`);
+	const res = await apiRequest<ListResponse>("GET", `/_ultron-roam/children/list${query}`);
 	if (!res.ok) return res;
 	return { ok: true, status: res.status, data: res.data.children };
 }
 
 export async function getSubagentsStatus(): Promise<ApiResult<ChildrenStatusView>> {
-	const res = await apiRequest<StatusResponse>("GET", "/_pi-roam/children/status");
+	const res = await apiRequest<StatusResponse>("GET", "/_ultron-roam/children/status");
 	if (!res.ok) return res;
 	return { ok: true, status: res.status, data: res.data.status };
 }
 
 export async function cancelSubagent(childId: string, reason?: string): Promise<ApiResult<CancelResponse["cancel"]>> {
-	const res = await apiRequest<CancelResponse>("POST", "/_pi-roam/children/cancel", { childId, reason });
+	const res = await apiRequest<CancelResponse>("POST", "/_ultron-roam/children/cancel", { childId, reason });
 	if (!res.ok) return res;
 	return { ok: true, status: res.status, data: res.data.cancel };
 }
@@ -72,7 +72,7 @@ export async function cancelParentSubagents(
 	parentSessionId: string,
 	reason?: string,
 ): Promise<ApiResult<CancelParentResponse["cancelParent"]>> {
-	const res = await apiRequest<CancelParentResponse>("POST", "/_pi-roam/children/cancel-parent", {
+	const res = await apiRequest<CancelParentResponse>("POST", "/_ultron-roam/children/cancel-parent", {
 		parentSessionId,
 		reason,
 	});
@@ -81,7 +81,7 @@ export async function cancelParentSubagents(
 }
 
 export async function collectSubagent(childId: string): Promise<ApiResult<CollectResponse["collect"]>> {
-	const res = await apiRequest<CollectResponse>("POST", "/_pi-roam/children/collect", { childId });
+	const res = await apiRequest<CollectResponse>("POST", "/_ultron-roam/children/collect", { childId });
 	if (!res.ok) return res;
 	return { ok: true, status: res.status, data: res.data.collect };
 }

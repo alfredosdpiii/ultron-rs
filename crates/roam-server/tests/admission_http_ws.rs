@@ -1,4 +1,4 @@
-//! Integration tests for PR-15: `HostPolicy` admission, PWA headers, `/_pi-roam/` + `/_p4/` aliasing,
+//! Integration tests for PR-15: `HostPolicy` admission, PWA headers, `/_ultron-roam/` + `/_ultron-roam/` aliasing,
 //! route conflicts, `public-address` facet, revocation + `SignInLinks`, and live reverse-proxy HTTP/WS.
 
 use roam_core::PluginId;
@@ -11,9 +11,7 @@ use roam_data::reactor::{ChordReactor, DEFAULT_INCARNATION, ReactorConfig};
 use roam_plugins::builtin_server_facets;
 use roam_server::boot::{BootedServer, ListenSpec, ServerBootConfig, ServerPaths};
 use roam_server::generation::{GenerationManager, SqliteFacetStore};
-use roam_server::http::{
-    BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse, RouteConflictError, SIGNED_IN_PATH, base_routes,
-};
+use roam_server::http::{BASE_PREFIX, HttpRouter, RoamHttpResponse, RouteConflictError, SIGNED_IN_PATH, base_routes};
 use roam_server::lease::PeerAuthPolicy;
 use roam_server::origin::{
     HOSTS_MAX, HostPolicy, HostPolicyError, LISTEN_HOSTS, ListenHost, NormalizedAuthority, SharedHostPolicy,
@@ -353,21 +351,13 @@ fn host_policy_enforces_loopback_public_temp_ttl_revocation_and_cswsh() {
 fn base_routes_aliasing_and_route_conflict_detection() {
     let mut routes = BTreeMap::new();
     routes.insert(format!("GET {SIGNED_IN_PATH}"), "signed-in");
-    routes.insert("POST /_pi-roam/sign-out".to_owned(), "sign-out");
+    routes.insert("POST /_ultron-roam/sign-out".to_owned(), "sign-out");
     routes.insert("GET /v1/ping".to_owned(), "v1-ping");
 
     let expanded = base_routes(routes);
     assert_eq!(expanded.get(&format!("GET {BASE_PREFIX}signed-in")), Some(&"signed-in"));
-    assert_eq!(
-        expanded.get(&format!("GET {OLD_BASE_PREFIX}signed-in")),
-        Some(&"signed-in")
-    );
-    assert_eq!(
-        expanded.get(&format!("POST {OLD_BASE_PREFIX}sign-out")),
-        Some(&"sign-out")
-    );
+    assert_eq!(expanded.get(&format!("POST {BASE_PREFIX}sign-out")), Some(&"sign-out"));
     assert_eq!(expanded.get("GET /v1/ping"), Some(&"v1-ping"));
-    assert!(!expanded.contains_key("GET /_p4/v1/ping"));
 
     let shared = SharedHostPolicy::new(HostPolicy::new(), Arc::new(SignInLinks::new()));
     let router = HttpRouter::new(shared, ChordReactor::new(ReactorConfig::standard()), WsConfig::chord());
@@ -560,7 +550,7 @@ async fn live_reverse_proxy_serves_pwa_base_routes_and_chord_ws_while_blocking_u
         assert_eq!(header_val(&hdrs, "content-disposition"), Some("inline"));
     }
 
-    for path in ["/_pi-roam/signed-in", "/_p4/signed-in"] {
+    for path in ["/_ultron-roam/signed-in"] {
         let (st, _, body) = send_raw_http(
             proxy_addr,
             &format!("GET {path} HTTP/1.1\r\nHost: proxy.roam.test\r\nConnection: close\r\n\r\n"),
@@ -570,7 +560,7 @@ async fn live_reverse_proxy_serves_pwa_base_routes_and_chord_ws_while_blocking_u
         assert_eq!(body, b"null");
     }
 
-    for path in ["/", "/manifest.webmanifest", "/sw.js", "/_pi-roam/signed-in"] {
+    for path in ["/", "/manifest.webmanifest", "/sw.js", "/_ultron-roam/signed-in"] {
         let (st, _, _) = send_raw_http(
             proxy_addr,
             &format!("GET {path} HTTP/1.1\r\nHost: evil.example.test\r\nConnection: close\r\n\r\n"),

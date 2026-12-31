@@ -76,7 +76,7 @@ impl BuiltInServerRuntimeFacet for SshServerFacet {
         )))?;
         Ok(Offers {
             contracts: vec![info_cap],
-            routes: vec!["/_pi-roam/ssh".to_owned()],
+            routes: vec!["/_ultron-roam/ssh".to_owned()],
             registries: vec!["ssh_hosts".to_owned()],
         })
     }

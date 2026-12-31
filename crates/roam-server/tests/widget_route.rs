@@ -233,7 +233,7 @@ fn widget_route_dual_sandbox_headers_standalone_and_radius_framer() {
 
 #[test]
 fn widget_route_url_redaction_and_error_deduplication() {
-    let secret_url = "http://127.0.0.1:8799/_pi-roam/widgets/frame/w1/1/SUPER_SECRET_TOKEN_XYZ";
+    let secret_url = "http://127.0.0.1:8799/_ultron-roam/widgets/frame/w1/1/SUPER_SECRET_TOKEN_XYZ";
     let raw = format!("TypeError at {secret_url}:42:7");
     let redacted = redact_error_text(&raw, Some(secret_url));
     assert!(!redacted.contains("SUPER_SECRET_TOKEN_XYZ"));
@@ -252,7 +252,7 @@ fn widget_route_url_redaction_and_error_deduplication() {
         },
         WidgetErrorReport {
             kind: WidgetErrorKind::Uncaught,
-            text: "Boom at http://127.0.0.1:8799/_pi-roam/widgets/frame/w1/1/ANOTHER_TOKEN:10:1".to_owned(),
+            text: "Boom at http://127.0.0.1:8799/_ultron-roam/widgets/frame/w1/1/ANOTHER_TOKEN:10:1".to_owned(),
         },
     ];
     let stored = svc
@@ -288,7 +288,7 @@ fn widget_route_state_presence_send_run_and_http_dispatch() {
         &router,
         make_req(
             "POST",
-            "/_pi-roam/widgets/create",
+            "/_ultron-roam/widgets/create",
             json!({ "widgetId": "demo", "title": "Demo", "html": "<!doctype html><html><body>ok</body></html>" }),
             Some("owner"),
         ),
@@ -299,7 +299,7 @@ fn widget_route_state_presence_send_run_and_http_dispatch() {
         &router,
         make_req(
             "POST",
-            "/_p4/widgets/load-token",
+            "/_ultron-roam/widgets/load-token",
             json!({ "widgetId": "demo", "version": 1 }),
             Some("owner"),
         ),
@@ -329,7 +329,7 @@ fn widget_route_state_presence_send_run_and_http_dispatch() {
         &router,
         make_req(
             "POST",
-            "/_pi-roam/widgets/state/demo",
+            "/_ultron-roam/widgets/state/demo",
             json!({
                 "ops": [
                     { "op": "set", "key": "count", "value": 1 },

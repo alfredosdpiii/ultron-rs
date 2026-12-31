@@ -8,18 +8,18 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const WIDGETS_LIST_PATH: &str = "/_pi-roam/widgets/list";
-pub const WIDGETS_CREATE_PATH: &str = "/_pi-roam/widgets/create";
-pub const WIDGETS_VERSION_READ_PATH: &str = "/_pi-roam/widgets/version/:widget_id/:version";
-pub const WIDGETS_ACCESS_PATH: &str = "/_pi-roam/widgets/access";
-pub const WIDGETS_LOAD_TOKEN_PATH: &str = "/_pi-roam/widgets/load-token";
-pub const WIDGETS_FRAME_PATH: &str = "/_pi-roam/widgets/frame/:widget_id/:version/:token";
-pub const WIDGETS_STATE_PATH: &str = "/_pi-roam/widgets/state/:widget_id";
-pub const WIDGETS_PRESENCE_PATH: &str = "/_pi-roam/widgets/presence/:widget_id";
-pub const WIDGETS_SEND_PATH: &str = "/_pi-roam/widgets/send/:widget_id";
-pub const WIDGETS_ERRORS_PATH: &str = "/_pi-roam/widgets/errors/:widget_id";
-pub const WIDGETS_FRAMES_PATH: &str = "/_pi-roam/widgets/frames/:widget_id";
-pub const WIDGETS_RUN_PATH: &str = "/_pi-roam/widgets/run/:widget_id";
+pub const WIDGETS_LIST_PATH: &str = "/_ultron-roam/widgets/list";
+pub const WIDGETS_CREATE_PATH: &str = "/_ultron-roam/widgets/create";
+pub const WIDGETS_VERSION_READ_PATH: &str = "/_ultron-roam/widgets/version/:widget_id/:version";
+pub const WIDGETS_ACCESS_PATH: &str = "/_ultron-roam/widgets/access";
+pub const WIDGETS_LOAD_TOKEN_PATH: &str = "/_ultron-roam/widgets/load-token";
+pub const WIDGETS_FRAME_PATH: &str = "/_ultron-roam/widgets/frame/:widget_id/:version/:token";
+pub const WIDGETS_STATE_PATH: &str = "/_ultron-roam/widgets/state/:widget_id";
+pub const WIDGETS_PRESENCE_PATH: &str = "/_ultron-roam/widgets/presence/:widget_id";
+pub const WIDGETS_SEND_PATH: &str = "/_ultron-roam/widgets/send/:widget_id";
+pub const WIDGETS_ERRORS_PATH: &str = "/_ultron-roam/widgets/errors/:widget_id";
+pub const WIDGETS_FRAMES_PATH: &str = "/_ultron-roam/widgets/frames/:widget_id";
+pub const WIDGETS_RUN_PATH: &str = "/_ultron-roam/widgets/run/:widget_id";
 
 const PRINCIPAL_HEADER: &str = "x-roam-principal";
 

@@ -1,6 +1,6 @@
 //! Attached SSH machines: owner `~/.ssh/config` alias parsing, host-key approval & pinning,
 //! remote daemon bootstrap/version handshake, monotonic reconnect epochs, fail-closed remote
-//! `Machine` operations enforcing `Work` rules, and authenticated `/_pi-roam/ssh/*` HTTP routes.
+//! `Machine` operations enforcing `Work` rules, and authenticated `/_ultron-roam/ssh/*` HTTP routes.
 
 pub mod config;
 pub mod http;

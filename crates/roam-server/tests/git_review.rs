@@ -334,7 +334,14 @@ async fn http_routes_enforce_live_read_permissions_anchor_remapping_and_idempote
 
     let (st_stack, _) = send_http_json(addr, "GET", VCS_STACK_PATH, Some(&reader.token), None).await;
     assert_eq!(st_stack, 200);
-    let (st_p4, _) = send_http_json(addr, "GET", "/_p4/vcs/diff?rev=working", Some(&reader.token), None).await;
+    let (st_p4, _) = send_http_json(
+        addr,
+        "GET",
+        "/_ultron-roam/vcs/diff?rev=working",
+        Some(&reader.token),
+        None,
+    )
+    .await;
     assert_eq!(st_p4, 200);
 
     let comment_payload = json!({
@@ -360,7 +367,7 @@ async fn http_routes_enforce_live_read_permissions_anchor_remapping_and_idempote
     let (st_shift, shifted) = send_http_json(
         addr,
         "GET",
-        "/_pi-roam/vcs/comments?rev=working",
+        "/_ultron-roam/vcs/comments?rev=working",
         Some(&reader.token),
         None,
     )
@@ -374,7 +381,7 @@ async fn http_routes_enforce_live_read_permissions_anchor_remapping_and_idempote
     let (st_out, outdated) = send_http_json(
         addr,
         "GET",
-        "/_pi-roam/vcs/comments?rev=working",
+        "/_ultron-roam/vcs/comments?rev=working",
         Some(&reader.token),
         None,
     )

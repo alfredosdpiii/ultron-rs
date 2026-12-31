@@ -148,7 +148,7 @@ export function PluginsView(): ReactNode {
 
 	const loadOffers = async (): Promise<void> => {
 		setLoading(true);
-		const res = await apiRequest<ThingsSnapshot>("GET", "/_pi-roam/things-admin/snapshot");
+		const res = await apiRequest<ThingsSnapshot>("GET", "/_ultron-roam/things-admin/snapshot");
 		if (res.ok) {
 			setOffers(res.data.offers);
 			setError(null);
@@ -168,7 +168,7 @@ export function PluginsView(): ReactNode {
 			setError(check.reason ?? "Offer cannot be toggled");
 			return;
 		}
-		const res = await apiRequest<PluginOffer>("POST", "/_pi-roam/things-admin/offers/toggle", {
+		const res = await apiRequest<PluginOffer>("POST", "/_ultron-roam/things-admin/offers/toggle", {
 			id: offer.id,
 			enabled: !offer.enabled,
 		});
@@ -224,7 +224,7 @@ export function PluginsView(): ReactNode {
 export function FacetFallbackView({ pluginId }: { readonly pluginId: string }): ReactNode {
 	const [offers, setOffers] = useState<readonly PluginOffer[]>([]);
 	useMountEffect(() => {
-		void apiRequest<ThingsSnapshot>("GET", "/_pi-roam/things-admin/snapshot").then((res) => {
+		void apiRequest<ThingsSnapshot>("GET", "/_ultron-roam/things-admin/snapshot").then((res) => {
 			if (res.ok) setOffers(res.data.offers);
 		});
 	});
@@ -250,7 +250,7 @@ export function MeView(): ReactNode {
 	const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
 	const loadMe = async (): Promise<void> => {
-		const res = await apiRequest<ThingsSnapshot>("GET", "/_pi-roam/things-admin/snapshot");
+		const res = await apiRequest<ThingsSnapshot>("GET", "/_ultron-roam/things-admin/snapshot");
 		if (res.ok) {
 			setSnap(res.data);
 			setStatusMsg(null);
@@ -264,7 +264,7 @@ export function MeView(): ReactNode {
 	});
 
 	const grantElevation = async (): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/elevation/grant", { ttlMs: 300000 });
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/elevation/grant", { ttlMs: 300000 });
 		if (res.ok) {
 			setStatusMsg("Elevation active for 5 minutes.");
 			await loadMe();
@@ -274,7 +274,7 @@ export function MeView(): ReactNode {
 	};
 
 	const revokeElevation = async (): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/elevation/revoke", {});
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/elevation/revoke", {});
 		if (res.ok) {
 			setStatusMsg("Elevation revoked.");
 			await loadMe();

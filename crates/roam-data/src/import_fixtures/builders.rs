@@ -26,31 +26,31 @@ fn seed_pre_reset_catalog(conn: &Connection) -> Result<(), FixtureError> {
     let tables = [
         (
             "pi.things.store:pi.things.things",
-            r#"{"origin":"pi-roam","version":4,"fingerprint":"fp_things_v4","columns":{"id":{"type":"text"},"kind":{"type":"text"},"source":{"type":"json","version":2,"fingerprint":"2f5bb77499b59555"},"managedBy":{"type":"json","version":2,"fingerprint":"0c9479eabb60661f"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":4,"fingerprint":"fp_things_v4","columns":{"id":{"type":"text"},"kind":{"type":"text"},"source":{"type":"json","version":2,"fingerprint":"2f5bb77499b59555"},"managedBy":{"type":"json","version":2,"fingerprint":"0c9479eabb60661f"}},"key":["id"],"indexes":{}}"#,
         ),
         (
             "pi.things.store:pi.things.secrets",
-            r#"{"origin":"pi-roam","version":3,"fingerprint":"fp_secrets_v3","columns":{"id":{"type":"text"},"owner":{"type":"text"},"label":{"type":"text"},"locked":{"type":"integer"},"payload":{"type":"text"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":3,"fingerprint":"fp_secrets_v3","columns":{"id":{"type":"text"},"owner":{"type":"text"},"label":{"type":"text"},"locked":{"type":"integer"},"payload":{"type":"text"}},"key":["id"],"indexes":{}}"#,
         ),
         (
             "pi.things.store:pi.things.pending-secrets",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_pending_secrets_v2","columns":{"id":{"type":"text"},"owner":{"type":"text"},"label":{"type":"text"},"locked":{"type":"integer"},"payload":{"type":"text"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_pending_secrets_v2","columns":{"id":{"type":"text"},"owner":{"type":"text"},"label":{"type":"text"},"locked":{"type":"integer"},"payload":{"type":"text"}},"key":["id"],"indexes":{}}"#,
         ),
         (
             "pi.things.store:pi.things.roles",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_roles_v2","columns":{"sourceKey":{"type":"text"},"partyKey":{"type":"text"},"role":{"type":"text"}},"key":["sourceKey","partyKey"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_roles_v2","columns":{"sourceKey":{"type":"text"},"partyKey":{"type":"text"},"role":{"type":"text"}},"key":["sourceKey","partyKey"],"indexes":{}}"#,
         ),
         (
             "pi.markdown-documents.store:pi.markdown-documents.versions",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_md_versions_v2","columns":{"docId":{"type":"text"},"rev":{"type":"integer"},"body":{"type":"text"}},"key":["docId","rev"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_md_versions_v2","columns":{"docId":{"type":"text"},"rev":{"type":"integer"},"body":{"type":"text"}},"key":["docId","rev"],"indexes":{}}"#,
         ),
         (
             "pi.notes.store:pi.notes.items",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_notes_v2","columns":{"id":{"type":"text"},"body":{"type":"text"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_notes_v2","columns":{"id":{"type":"text"},"body":{"type":"text"}},"key":["id"],"indexes":{}}"#,
         ),
         (
             "pi.sessions.store:pi.sessions.graph",
-            r#"{"origin":"pi-roam","version":3,"fingerprint":"fp_sessions_graph_v3","columns":{"sessionId":{"type":"text"},"parentId":{"type":"text"},"branch":{"type":"text"},"title":{"type":"text"}},"key":["sessionId"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":3,"fingerprint":"fp_sessions_graph_v3","columns":{"sessionId":{"type":"text"},"parentId":{"type":"text"},"branch":{"type":"text"},"title":{"type":"text"}},"key":["sessionId"],"indexes":{}}"#,
         ),
     ];
 
@@ -182,7 +182,7 @@ fn seed_worker_store(root: &Path, session_id: &str, schema_version: u32) -> Resu
         "INSERT OR REPLACE INTO chord_tables (name, definition) VALUES (?1, ?2)",
         params![
             "pi.sessions.store:pi.sessions.branch_history",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_branch_hist_v2","columns":{"turnId":{"type":"text"},"branch":{"type":"text"},"parentTurnId":{"type":"text"}},"key":["turnId"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_branch_hist_v2","columns":{"turnId":{"type":"text"},"branch":{"type":"text"},"parentTurnId":{"type":"text"}},"key":["turnId"],"indexes":{}}"#,
         ],
     )?;
     conn.execute_batch(
@@ -232,7 +232,7 @@ pub fn build_supported_older_versioned_fixture(root: &Path) -> Result<FixtureBui
         "INSERT OR REPLACE INTO chord_tables (name, definition) VALUES (?1, ?2)",
         params![
             "pi.providers.model-providers:pi.providers.model-providers",
-            r#"{"origin":"pi-roam","version":3,"fingerprint":"fp_model_providers_v3","columns":{"provider":{"type":"text"},"keyFrom":{"type":"text"},"token":{"type":"text"}},"key":["provider"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":3,"fingerprint":"fp_model_providers_v3","columns":{"provider":{"type":"text"},"keyFrom":{"type":"text"},"token":{"type":"text"}},"key":["provider"],"indexes":{}}"#,
         ],
     )?;
     conn.execute_batch(
@@ -267,7 +267,7 @@ pub fn build_latest_v1_pin_fixture(root: &Path) -> Result<FixtureBuildResult, Fi
         "INSERT OR REPLACE INTO chord_tables (name, definition) VALUES (?1, ?2)",
         params![
             "pi.sessions.store:pi.sessions.graph",
-            r#"{"origin":"pi-roam","version":1,"fingerprint":"fp_sessions_graph_v1","columns":{"sessionId":{"type":"text"},"parentId":{"type":"text"},"branch":{"type":"text"},"title":{"type":"text"}},"key":["sessionId"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":1,"fingerprint":"fp_sessions_graph_v1","columns":{"sessionId":{"type":"text"},"parentId":{"type":"text"},"branch":{"type":"text"},"title":{"type":"text"}},"key":["sessionId"],"indexes":{}}"#,
         ],
     )?;
     conn.execute_batch(
@@ -301,7 +301,7 @@ pub fn build_behind_pre_reset_fixture(root: &Path) -> Result<FixtureBuildResult,
         "INSERT OR REPLACE INTO chord_tables (name, definition) VALUES (?1, ?2)",
         params![
             "pi.things.store:pi.things.things",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_things_older_v2","columns":{"id":{"type":"text"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_things_older_v2","columns":{"id":{"type":"text"}},"key":["id"],"indexes":{}}"#,
         ],
     )?;
     Ok(FixtureBuildResult {
@@ -322,7 +322,7 @@ pub fn build_unknown_future_schema_fixture(root: &Path) -> Result<FixtureBuildRe
         "INSERT OR REPLACE INTO chord_tables (name, definition) VALUES (?1, ?2)",
         params![
             "pi.future.store:pi.future.quantum_state",
-            r#"{"origin":"pi-roam","version":9,"fingerprint":"fp_future_v9","columns":{"id":{"type":"text"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":9,"fingerprint":"fp_future_v9","columns":{"id":{"type":"text"}},"key":["id"],"indexes":{}}"#,
         ],
     )?;
     Ok(FixtureBuildResult {
@@ -369,7 +369,7 @@ pub fn build_missing_plugin_schema_fixture(root: &Path) -> Result<FixtureBuildRe
         "INSERT OR REPLACE INTO chord_tables (name, definition) VALUES (?1, ?2)",
         params![
             "pi.unregistered-plugin.store:pi.unregistered-plugin.items",
-            r#"{"origin":"pi-roam","version":2,"fingerprint":"fp_unregistered_v2","columns":{"id":{"type":"text"}},"key":["id"],"indexes":{}}"#,
+            r#"{"origin":"ultron-roam","version":2,"fingerprint":"fp_unregistered_v2","columns":{"id":{"type":"text"}},"key":["id"],"indexes":{}}"#,
         ],
     )?;
     conn.execute_batch(

@@ -7,16 +7,13 @@ export const HOST_WEB_PEERS = [
 	"@ultron/roam/v1",
 	"@ultron/roam/v1/web",
 	"@ultron/roam/v1/web/kit",
-	"@earendil-works/pi-roam/v1",
-	"@earendil-works/pi-roam/v1/web",
-	"@earendil-works/pi-roam/v1/web/kit",
 	"@base-ui/react",
 	"marked",
 ] as const;
 
 const EXTERNAL_EXACT: ReadonlySet<string> = new Set(HOST_WEB_PEERS);
 const EXTERNAL_PREFIXES = ["react/", "react-dom/", "@base-ui/react/", "@earendil-works/elanor-"] as const;
-const ROAM_PREFIXES = ["@ultron/roam", "@earendil-works/pi-roam"] as const;
+const ROAM_PREFIXES = ["@ultron/roam"] as const;
 const ALLOWED_ROAM_WEB_SUBPATHS: ReadonlySet<string> = new Set([
 	"/v1",
 	"/v1/web",
@@ -54,7 +51,7 @@ function validateRoamImportSpecifier(specifier: string): void {
 	}
 }
 
-export function createImportMapEntries(basePrefix = "/_pi-roam/peers"): Readonly<Record<string, string>> {
+export function createImportMapEntries(basePrefix = "/_ultron-roam/peers"): Readonly<Record<string, string>> {
 	const prefix = basePrefix.endsWith("/") ? basePrefix.slice(0, -1) : basePrefix;
 	return {
 		react: `${prefix}/react.js`,
@@ -66,9 +63,6 @@ export function createImportMapEntries(basePrefix = "/_pi-roam/peers"): Readonly
 		"@ultron/roam/v1": `${prefix}/roam-v1.js`,
 		"@ultron/roam/v1/web": `${prefix}/roam-v1-web.js`,
 		"@ultron/roam/v1/web/kit": `${prefix}/roam-v1-web-kit.js`,
-		"@earendil-works/pi-roam/v1": `${prefix}/roam-v1.js`,
-		"@earendil-works/pi-roam/v1/web": `${prefix}/roam-v1-web.js`,
-		"@earendil-works/pi-roam/v1/web/kit": `${prefix}/roam-v1-web-kit.js`,
 	};
 }
 

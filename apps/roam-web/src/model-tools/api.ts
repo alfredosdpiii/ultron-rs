@@ -9,14 +9,14 @@ export async function fetchEligibleModels(
 	if (capability) qs.set("capability", capability);
 	if (includeDisabled) qs.set("includeDisabled", "true");
 	const suffix = qs.toString() ? `?${qs.toString()}` : "";
-	return apiRequest("GET", `/_pi-roam/model-calls/models${suffix}`);
+	return apiRequest("GET", `/_ultron-roam/model-calls/models${suffix}`);
 }
 
 export async function fetchModelCallRecords(
 	accountId?: string,
 ): Promise<ApiResult<{ readonly records: readonly ModelCallRecord[] }>> {
 	const suffix = accountId ? `?accountId=${encodeURIComponent(accountId)}` : "";
-	return apiRequest("GET", `/_pi-roam/model-calls/records${suffix}`);
+	return apiRequest("GET", `/_ultron-roam/model-calls/records${suffix}`);
 }
 
 export async function invokeImageGenApi(payload: {
@@ -29,7 +29,7 @@ export async function invokeImageGenApi(payload: {
 	readonly costConsent: CostConsent;
 	readonly explicitRetry?: boolean;
 }): Promise<ApiResult<{ readonly record: ModelCallRecord }>> {
-	return apiRequest("POST", "/_pi-roam/model-calls/image-gen", payload);
+	return apiRequest("POST", "/_ultron-roam/model-calls/image-gen", payload);
 }
 
 export async function invokeClassifyApi(payload: {
@@ -45,14 +45,14 @@ export async function invokeClassifyApi(payload: {
 	readonly costConsent: CostConsent;
 	readonly explicitRetry?: boolean;
 }): Promise<ApiResult<{ readonly record: ModelCallRecord }>> {
-	return apiRequest("POST", "/_pi-roam/model-calls/classify", payload);
+	return apiRequest("POST", "/_ultron-roam/model-calls/classify", payload);
 }
 
 export async function cancelModelCallApi(
 	callId: string,
 	accountId?: string,
 ): Promise<ApiResult<{ readonly record: ModelCallRecord }>> {
-	return apiRequest("POST", "/_pi-roam/model-calls/cancel", { callId, accountId });
+	return apiRequest("POST", "/_ultron-roam/model-calls/cancel", { callId, accountId });
 }
 
 export async function fetchAuthenticatedBlob(urlPath: string): Promise<Blob | null> {

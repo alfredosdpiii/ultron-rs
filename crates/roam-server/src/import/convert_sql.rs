@@ -110,7 +110,7 @@ pub(crate) fn resolve_record_id(conn: &Connection, candidate: &str) -> Result<St
 
 pub(crate) fn upsert_records_catalog(conn: &Connection) -> Result<(), MigrateError> {
     let def = json!({
-        "origin": "pi-roam",
+        "origin": "ultron-roam",
         "version": 1,
         "fingerprint": "fp_records_v1",
         "columns": {

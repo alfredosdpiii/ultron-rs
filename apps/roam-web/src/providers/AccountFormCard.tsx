@@ -29,7 +29,7 @@ async function submitAccountForm(
 	const endpointUrl = form.endpoint.trim() || undefined;
 	const accountId = form.accountId.trim();
 	const label = form.label.trim() || accountId;
-	const path = isOAuth ? "/_pi-roam/providers/accounts/oauth" : "/_pi-roam/providers/accounts/api-key";
+	const path = isOAuth ? "/_ultron-roam/providers/accounts/oauth" : "/_ultron-roam/providers/accounts/api-key";
 	const payload = isOAuth
 		? { accountId, providerKind: form.kind, label, grantId: `grant-${accountId}`, accessToken: form.secret, endpointUrl }
 		: { accountId, providerKind: form.kind, label, apiKey: form.secret, endpointUrl };

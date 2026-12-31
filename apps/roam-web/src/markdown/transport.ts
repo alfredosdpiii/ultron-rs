@@ -24,7 +24,7 @@ export type MarkdownSyncTransport = {
 };
 
 export function createBroadcastTransport(docId: string, clientId: string): MarkdownSyncTransport {
-	const channelName = `pi-roam-markdown:${docId}`;
+	const channelName = `ultron-roam-markdown:${docId}`;
 	const listeners = new Set<(msg: MarkdownSyncMessage) => void>();
 	let channel: BroadcastChannel | null = null;
 	let connected = false;

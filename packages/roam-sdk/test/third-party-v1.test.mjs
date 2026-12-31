@@ -7,25 +7,22 @@ import { scaffoldThirdPartyPluginFiles } from "../src/template/scaffold.ts";
 const hook = installDualNameResolverHook();
 test.after(() => hook.deregister());
 
-test("dual-name resolver maps both @earendil-works/pi-roam/v1* and @ultron/roam/v1* identically", async () => {
+test("resolver maps every @ultron/roam/v1* subpath cleanly", async () => {
 	const subpaths = ["v1", "v1/server", "v1/worker", "v1/web", "v1/web/kit", "v1/testing", "v1/testing/register", "v1/testing/component"];
 	for (const sub of subpaths) {
-		const a = resolveDualNameSpecifier(`@earendil-works/pi-roam/${sub}`);
-		const b = resolveDualNameSpecifier(`@ultron/roam/${sub}`);
-		assert.equal(a, b, `resolver mismatch for ${sub}`);
+		const resolved = resolveDualNameSpecifier(`@ultron/roam/${sub}`);
+		assert.ok(resolved.length > 0, `empty resolution for ${sub}`);
 	}
 
-	const eReg = await import("@earendil-works/pi-roam/v1/testing/register");
 	const uReg = await import("@ultron/roam/v1/testing/register");
-	assert.equal(eReg.createRegisterFixture, uReg.createRegisterFixture);
+	assert.equal(typeof uReg.createRegisterFixture, "function");
 
-	const eComp = await import("@earendil-works/pi-roam/v1/testing/component");
 	const uComp = await import("@ultron/roam/v1/testing/component");
-	assert.equal(eComp.createComponentFixture, uComp.createComponentFixture);
+	assert.equal(typeof uComp.createComponentFixture, "function");
 });
 
 test("unsupported module subpaths fail with unsupported-module diagnostic", () => {
-	for (const bad of ["@earendil-works/pi-roam", "@ultron/roam", "@earendil-works/pi-roam/internal", "@ultron/roam/v2"]) {
+	for (const bad of ["@ultron/roam", "@ultron/roam/internal", "@ultron/roam/v2"]) {
 		assert.throws(
 			() => resolveDualNameSpecifier(bad),
 			(err) => err instanceof UnsupportedModuleError && err.code === "unsupported-module",
@@ -34,7 +31,7 @@ test("unsupported module subpaths fail with unsupported-module diagnostic", () =
 });
 
 test("HOST_PACKAGES rejects host peers in dependencies or optionalDependencies", () => {
-	for (const pkg of ["@earendil-works/pi-roam", "@ultron/roam", "react", "react-dom", "@base-ui/react", "marked"]) {
+	for (const pkg of ["@ultron/roam", "react", "react-dom", "@base-ui/react", "marked"]) {
 		assert.equal(HOST_PACKAGES.has(pkg), true, `missing ${pkg} in HOST_PACKAGES`);
 		assert.equal(isHostPackage(pkg), true);
 		assert.deepEqual(hostDependencyIn({ dependencies: { [pkg]: "1.0.0" } }), { field: "dependencies", name: pkg });
@@ -46,7 +43,7 @@ test("HOST_PACKAGES rejects host peers in dependencies or optionalDependencies",
 	assert.equal(isHostPackage("@earendil-works/elanor-ui"), true);
 	assert.equal(
 		hostDependencyIn({
-			peerDependencies: { "@earendil-works/pi-roam": "=1.0.2", react: "=19.1.0" },
+			peerDependencies: { "@ultron/roam": "=1.0.2", react: "=19.1.0" },
 			dependencies: { "tiny-helper": "=1.0.0" },
 		}),
 		undefined,
@@ -54,7 +51,7 @@ test("HOST_PACKAGES rejects host peers in dependencies or optionalDependencies",
 });
 
 test("testing/register & testing/component enforce reserved pi.*, registration order, reentrancy, cancellation, non-serializable, disposal", async () => {
-	const { createRegisterFixture, BridgeRefusalError } = await import("@earendil-works/pi-roam/v1/testing/register");
+	const { createRegisterFixture, BridgeRefusalError } = await import("@ultron/roam/v1/testing/register");
 	const { createComponentFixture } = await import("@ultron/roam/v1/testing/component");
 
 	assert.throws(
@@ -89,7 +86,7 @@ test("testing/register & testing/component enforce reserved pi.*, registration o
 	);
 
 	assert.throws(
-		() => leakedApi.resolveModule("@earendil-works/pi-roam/v99"),
+		() => leakedApi.resolveModule("@ultron/roam/v99"),
 		(err) => err instanceof BridgeRefusalError && err.code === "unsupported-module",
 	);
 
@@ -137,7 +134,7 @@ test("scaffold template produces release-pinned plugin without host dependencies
 	const files = scaffoldThirdPartyPluginFiles({ name: "acme.tally", title: "Tally" });
 	const pkg = JSON.parse(files["package.json"]);
 	assert.equal(hostDependencyIn(pkg), undefined);
-	assert.equal(pkg.peerDependencies["@earendil-works/pi-roam"], "=1.0.2");
+	assert.equal(pkg.peerDependencies["@ultron/roam"], "=1.0.2");
 	const manifest = JSON.parse(files["plugin.json"]);
 	assert.equal(manifest.name, "acme.tally");
 });

@@ -683,7 +683,7 @@ async fn ssh_http_routes_authenticated_and_p4_mirrored() {
 
     let (status, _) = send_http_json(addr, "GET", SSH_HOSTS_PATH, None, None).await;
     assert_eq!(status, 401);
-    let p4_hosts = SSH_HOSTS_PATH.replace("/_pi-roam/", "/_p4/");
+    let p4_hosts = SSH_HOSTS_PATH.to_owned();
     let (status, _) = send_http_json(addr, "GET", &p4_hosts, None, None).await;
     assert_eq!(status, 401);
 
@@ -730,7 +730,7 @@ async fn ssh_http_routes_authenticated_and_p4_mirrored() {
     assert_eq!(status, 200);
     assert_eq!(boot["bootstrap"]["reconnectEpoch"], 1);
 
-    let p4_stat = SSH_STAT_PATH.replace("/_pi-roam/", "/_p4/");
+    let p4_stat = SSH_STAT_PATH.to_owned();
     let (status, stat_body) = send_http_json(
         addr,
         "POST",
@@ -901,8 +901,11 @@ async fn ssh_routes_wired_into_booted_server() {
         unauth_primary, 401,
         "unauthenticated GET {SSH_HOSTS_PATH} must return 401"
     );
-    let (unauth_compat, _) = send_http_json(addr, "GET", "/_p4/ssh/hosts", None, None).await;
-    assert_eq!(unauth_compat, 401, "unauthenticated GET /_p4/ssh/hosts must return 401");
+    let (unauth_compat, _) = send_http_json(addr, "GET", "/_ultron-roam/ssh/hosts", None, None).await;
+    assert_eq!(
+        unauth_compat, 401,
+        "unauthenticated GET /_ultron-roam/ssh/hosts must return 401"
+    );
 
     let now = wall_now_ms();
     let owner = server.identity().ensure_owner("Owner", now).expect("owner");
@@ -916,8 +919,11 @@ async fn ssh_routes_wired_into_booted_server() {
     assert_eq!(ok_primary, 200, "authenticated GET {SSH_HOSTS_PATH} must return 200");
     assert_eq!(body_primary["hosts"], json!([]));
 
-    let (ok_compat, body_compat) = send_http_json(addr, "GET", "/_p4/ssh/hosts", Some(&token), None).await;
-    assert_eq!(ok_compat, 200, "authenticated GET /_p4/ssh/hosts must return 200");
+    let (ok_compat, body_compat) = send_http_json(addr, "GET", "/_ultron-roam/ssh/hosts", Some(&token), None).await;
+    assert_eq!(
+        ok_compat, 200,
+        "authenticated GET /_ultron-roam/ssh/hosts must return 200"
+    );
     assert_eq!(body_compat["hosts"], json!([]));
 
     server.shutdown().await;

@@ -3,7 +3,7 @@ use roam_core::machine::ProtectedPaths;
 use roam_core::ports::AdmittedOrigin;
 use roam_data::link::WsConfig;
 use roam_data::reactor::{ChordReactor, ReactorConfig};
-use roam_server::http::{BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, ParsedHttpRequest, RoamHttpResponse};
+use roam_server::http::{HttpRouter, ParsedHttpRequest, RoamHttpResponse};
 use roam_server::identity::IdentityStore;
 use roam_server::machine::file_stream::FileStreamScope;
 use roam_server::mentions::{
@@ -405,14 +405,10 @@ fn mentions_http_routes_auth_and_p4_mirror() {
     );
     assert_eq!(reg_res.status, 200);
 
-    let legacy_lookup = format!(
-        "{OLD_BASE_PREFIX}{}",
-        MENTIONS_LOOKUP_PATH.strip_prefix(BASE_PREFIX).expect("prefix")
-    );
     let lookup_res = send_http(
         &router,
         "GET",
-        &legacy_lookup,
+        MENTIONS_LOOKUP_PATH,
         Some("q=Linus&seq=42"),
         auth_headers.clone(),
         Vec::new(),

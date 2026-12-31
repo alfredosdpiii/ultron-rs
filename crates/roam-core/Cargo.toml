@@ -1,7 +1,7 @@
 [package]
 name = "ultron-roam-core"
 version.workspace = true
-description = "Validated branded IDs, Chord Link Wire v6 codec, and frozen host ports for Pi Roam"
+description = "Validated branded IDs, Chord Link Wire v6 codec, and frozen host ports for Ultron Roam"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

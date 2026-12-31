@@ -9,9 +9,9 @@ use serde_json::json;
 use std::sync::Arc;
 
 const TRANSLATIONS_ROUTES: &[&str] = &[
-    "GET /_pi-roam/translations/inventory",
-    "GET /_pi-roam/translations/locale-choice",
-    "POST /_pi-roam/translations/locale-choice",
+    "GET /_ultron-roam/translations/inventory",
+    "GET /_ultron-roam/translations/locale-choice",
+    "POST /_ultron-roam/translations/locale-choice",
 ];
 
 const TRANSLATIONS_REGISTRIES: &[&str] = &["chord.translations", "chord.locale.choice", "pi.page.pluginTexts"];

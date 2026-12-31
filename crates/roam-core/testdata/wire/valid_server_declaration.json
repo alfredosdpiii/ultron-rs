@@ -2,7 +2,7 @@
   "version": 1,
   "tag": "server_declaration",
   "source_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
-  "frame_length": 394,
+  "frame_length": 383,
   "ids": {
     "pi_name": "pi.markdown-documents",
     "plugin_id": "pi.markdown-documents",
@@ -10,7 +10,7 @@
   },
   "payload": {
     "api": {
-      "name": "@earendil-works/pi-roam",
+      "name": "@ultron/roam",
       "versions": [
         "v1"
       ]

@@ -47,7 +47,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -67,7 +67,7 @@ async function provisionTwoUsers(baseUrl, serverEnv) {
 	assert.ok(match, `expected owner link token in login output, got: ${loginOut}`);
 	const ownerLinkToken = match[1];
 
-	const redeemA = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const redeemA = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ token: ownerLinkToken, kind: "owner", label: "ProfileA" }),
@@ -76,7 +76,7 @@ async function provisionTwoUsers(baseUrl, serverEnv) {
 	const userA = await redeemA.json();
 	assert.ok(userA.token, "User A must receive a bearer token");
 
-	const inviteRes = await fetch(`${baseUrl}/_pi-roam/invites`, {
+	const inviteRes = await fetch(`${baseUrl}/_ultron-roam/invites`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Authorization: `Bearer ${userA.token}` },
 		body: JSON.stringify({ grantedScope: "member", maxUses: 1, ttlMs: 60000 }),
@@ -84,7 +84,7 @@ async function provisionTwoUsers(baseUrl, serverEnv) {
 	assert.equal(inviteRes.status, 200, `mint invite failed: ${await inviteRes.clone().text()}`);
 	const invite = await inviteRes.json();
 
-	const redeemB = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const redeemB = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ token: invite.token, kind: "invite", label: "ProfileB", name: "UserB" }),
@@ -104,12 +104,12 @@ async function runIsolationE2E(browser, baseUrl, tokenA, tokenB) {
 	pageA.on("pageerror", (e) => errors.push(`A: ${e.message}`));
 	pageB.on("pageerror", (e) => errors.push(`B: ${e.message}`));
 
-	await pageA.goto(`${baseUrl}/?pi-roam-token=${encodeURIComponent(tokenA)}`, { waitUntil: "networkidle" });
-	await pageB.goto(`${baseUrl}/?pi-roam-token=${encodeURIComponent(tokenB)}`, { waitUntil: "networkidle" });
+	await pageA.goto(`${baseUrl}/?ultron-roam-token=${encodeURIComponent(tokenA)}`, { waitUntil: "networkidle" });
+	await pageB.goto(`${baseUrl}/?ultron-roam-token=${encodeURIComponent(tokenB)}`, { waitUntil: "networkidle" });
 	await pageA.waitForSelector('[data-testid="bindings-bar"]');
 	await pageB.waitForSelector('[data-testid="bindings-bar"]');
 
-	assert.equal(pageA.url().includes("pi-roam-token"), false, "token must be scrubbed from URL");
+	assert.equal(pageA.url().includes("ultron-roam-token"), false, "token must be scrubbed from URL");
 
 	await pageA.click('[data-testid="open-settings-btn"]');
 	await pageA.waitForSelector('[data-testid="settings-modal"]');

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use zeroize::{Zeroize, Zeroizing};
 
-const KEYCHAIN_SERVICE: &str = "pi.roam.secrets";
+const KEYCHAIN_SERVICE: &str = "ultron.roam.secrets";
 
 /// Safe, zero-`unsafe` abstraction over an OS keyring daemon or deterministic test custodian.
 pub trait KeychainDriver: Send + Sync {
@@ -82,7 +82,7 @@ fn sys_store(service: &str, account: &str, secret_b64: &str) -> Result<(), Vault
         .args([
             "store",
             "--label",
-            "Pi Roam Vault Key",
+            "Ultron Roam Vault Key",
             "service",
             service,
             "account",

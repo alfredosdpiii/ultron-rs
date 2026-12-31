@@ -17,9 +17,9 @@ use roam_server::identity::wall_now_ms;
 use roam_server::lease::PeerAuthPolicy;
 use roam_server::machine::ssh::{DisposableSshTransport, SshHost, SshMachineManager};
 use roam_server::terminal_attach::{
-    OpenTerminalRequest, OutputRateLimiter, ScrollbackRing, TERMINALS_COMPAT_LIST_PATH, TERMINALS_LIST_PATH,
-    TERMINALS_WS_PATH, TERMINALS_WS_SUBPROTOCOL, TerminalError, TerminalManager, TerminalState, Utf8ChunkDecoder,
-    dispatch_terminal_tool, register_terminal_tools, sanitize_terminal_output,
+    OpenTerminalRequest, OutputRateLimiter, ScrollbackRing, TERMINALS_LIST_PATH, TERMINALS_WS_PATH,
+    TERMINALS_WS_SUBPROTOCOL, TerminalError, TerminalManager, TerminalState, Utf8ChunkDecoder, dispatch_terminal_tool,
+    register_terminal_tools, sanitize_terminal_output,
 };
 use roam_server::things_admin::ShareRole;
 use roam_server::turn::{
@@ -342,19 +342,16 @@ async fn real_portable_pty_survives_booted_server_restart_and_closes_cleanly() {
     let (_owner_id, bearer) = mint_owner_bearer(&server1);
     let port1 = server1.port();
 
-    // Unauthenticated requests return 401 on both /_pi-roam and /_p4.
+    assert_eq!(TERMINALS_LIST_PATH, "/_ultron-roam/terminals");
     let (s_unauth1, _) = raw_http_request(port1, "GET", TERMINALS_LIST_PATH, None, None).await;
-    let (s_unauth2, _) = raw_http_request(port1, "GET", TERMINALS_COMPAT_LIST_PATH, None, None).await;
     assert_eq!(s_unauth1, 401);
-    assert_eq!(s_unauth2, 401);
 
-    // Authenticated list returns 200 on both /_pi-roam and /_p4.
-    let (s_auth1, _) = raw_http_request(port1, "GET", TERMINALS_LIST_PATH, Some(&bearer), None).await;
-    let (s_auth2, _) = raw_http_request(port1, "GET", TERMINALS_COMPAT_LIST_PATH, Some(&bearer), None).await;
+    let (s_auth1, list_body) = raw_http_request(port1, "GET", TERMINALS_LIST_PATH, Some(&bearer), None).await;
     assert_eq!(s_auth1, 200);
-    assert_eq!(s_auth2, 200);
+    let list_json: Value = serde_json::from_str(&list_body).expect("list json");
+    assert_eq!(list_json["terminals"].as_array().map(Vec::len), Some(0));
 
-    // Open a real OS PTY running a live counter via HTTP POST /_pi-roam/terminals.
+    // Open a real OS PTY running a live counter via HTTP POST /_ultron-roam/terminals.
     let open_body = json!({
         "program": "/bin/sh",
         "args": ["-c", "i=1; while [ $i -le 200 ]; do echo COUNTER:$i; i=$((i+1)); sleep 0.04; done"],
@@ -414,7 +411,7 @@ async fn real_portable_pty_survives_booted_server_restart_and_closes_cleanly() {
     let (s_tkt, tkt_str) = raw_http_request(
         port2,
         "POST",
-        "/_pi-roam/terminals/ticket",
+        "/_ultron-roam/terminals/ticket",
         Some(&bearer2),
         Some(&ticket_body),
     )
@@ -470,7 +467,7 @@ async fn real_portable_pty_survives_booted_server_restart_and_closes_cleanly() {
     let (s_close, _) = raw_http_request(
         port2,
         "POST",
-        "/_pi-roam/terminals/close",
+        "/_ultron-roam/terminals/close",
         Some(&bearer2),
         Some(&close_body),
     )

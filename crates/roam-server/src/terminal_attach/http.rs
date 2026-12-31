@@ -1,11 +1,8 @@
 use super::manager::TerminalManager;
 use super::types::{
-    DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS, OpenTerminalRequest, TERMINALS_CLOSE_PATH,
-    TERMINALS_COMPAT_CLOSE_PATH, TERMINALS_COMPAT_GRANT_PATH, TERMINALS_COMPAT_LIST_PATH, TERMINALS_COMPAT_READ_PATH,
-    TERMINALS_COMPAT_RESIZE_PATH, TERMINALS_COMPAT_REVOKE_PATH, TERMINALS_COMPAT_TICKET_PATH,
-    TERMINALS_COMPAT_WRITE_PATH, TERMINALS_COMPAT_WS_PATH, TERMINALS_GRANT_PATH, TERMINALS_LIST_PATH,
-    TERMINALS_READ_PATH, TERMINALS_RESIZE_PATH, TERMINALS_REVOKE_PATH, TERMINALS_TICKET_PATH, TERMINALS_WRITE_PATH,
-    TERMINALS_WS_PATH, TERMINALS_WS_SUBPROTOCOL, TerminalError, TerminalServerEvent,
+    DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS, OpenTerminalRequest, TERMINALS_CLOSE_PATH, TERMINALS_GRANT_PATH,
+    TERMINALS_LIST_PATH, TERMINALS_READ_PATH, TERMINALS_RESIZE_PATH, TERMINALS_REVOKE_PATH, TERMINALS_TICKET_PATH,
+    TERMINALS_WRITE_PATH, TERMINALS_WS_PATH, TERMINALS_WS_SUBPROTOCOL, TerminalError, TerminalServerEvent,
 };
 use crate::http::router::write_response;
 use crate::http::{AdmittedHttpRequest, HttpRouter, ParsedHttpRequest, RoamHttpResponse, RouteConflictError};
@@ -73,7 +70,7 @@ fn default_true() -> bool {
 }
 
 pub fn is_terminal_ws_path(path: &str) -> bool {
-    path == TERMINALS_WS_PATH || path == TERMINALS_COMPAT_WS_PATH
+    path == TERMINALS_WS_PATH
 }
 
 fn json_ok(status: u16, value: &Value) -> RoamHttpResponse {
@@ -152,20 +149,16 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn register_mirrored<F>(
+fn register_terminal_route<F>(
     router: &HttpRouter,
     method: &str,
-    primary: &str,
-    compat: &str,
+    path: &str,
     handler: F,
 ) -> Result<(), RouteConflictError>
 where
     F: Fn(&AdmittedHttpRequest) -> RoamHttpResponse + Send + Sync + 'static,
 {
-    let shared: Arc<dyn Fn(&AdmittedHttpRequest) -> RoamHttpResponse + Send + Sync> = Arc::new(handler);
-    router.register_route("pi.terminals", method, primary, Arc::clone(&shared))?;
-    router.register_route("pi.terminals", method, compat, shared)?;
-    Ok(())
+    router.register_route("pi.terminals", method, path, Arc::new(handler))
 }
 
 pub fn register_terminal_routes(
@@ -176,89 +169,65 @@ pub fn register_terminal_routes(
     router.attach_terminals(Arc::clone(&manager));
 
     let (id_list, mgr_list) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "GET",
-        TERMINALS_LIST_PATH,
-        TERMINALS_COMPAT_LIST_PATH,
-        move |req| {
-            if let Err(resp) = authenticate_request(&id_list, req) {
-                return resp;
-            }
-            json_ok(200, &json!({ "terminals": mgr_list.list() }))
-        },
-    )?;
+    register_terminal_route(router, "GET", TERMINALS_LIST_PATH, move |req| {
+        if let Err(resp) = authenticate_request(&id_list, req) {
+            return resp;
+        }
+        json_ok(200, &json!({ "terminals": mgr_list.list() }))
+    })?;
 
     let (id_open, mgr_open) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_LIST_PATH,
-        TERMINALS_COMPAT_LIST_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_open, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: OpenTerminalRequest = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            match mgr_open.open_terminal(body, &principal, wall_now_ms()) {
-                Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "POST", TERMINALS_LIST_PATH, move |req| {
+        let principal = match authenticate_request(&id_open, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: OpenTerminalRequest = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        match mgr_open.open_terminal(body, &principal, wall_now_ms()) {
+            Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     let (id_tkt, mgr_tkt) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_TICKET_PATH,
-        TERMINALS_COMPAT_TICKET_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_tkt, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: TicketBody = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            let target_principal = body.principal.as_deref().unwrap_or(&principal);
-            match mgr_tkt.issue_ticket(&body.id, target_principal, body.writable, wall_now_ms(), body.ttl_ms) {
-                Ok(ticket) => json_ok(200, &json!({ "ticket": ticket })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "POST", TERMINALS_TICKET_PATH, move |req| {
+        let principal = match authenticate_request(&id_tkt, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: TicketBody = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        let target_principal = body.principal.as_deref().unwrap_or(&principal);
+        match mgr_tkt.issue_ticket(&body.id, target_principal, body.writable, wall_now_ms(), body.ttl_ms) {
+            Ok(ticket) => json_ok(200, &json!({ "ticket": ticket })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     let (id_read, mgr_read) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "GET",
-        TERMINALS_READ_PATH,
-        TERMINALS_COMPAT_READ_PATH,
-        move |req| {
-            if let Err(resp) = authenticate_request(&id_read, req) {
-                return resp;
-            }
-            let Some(id) = query_param(req.query.as_deref(), "id") else {
-                return json_err(400, "missing_id", "query parameter `id` is required");
-            };
-            let after_seq = query_param(req.query.as_deref(), "afterSeq")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            let max_bytes = query_param(req.query.as_deref(), "maxBytes")
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(0);
-            match mgr_read.read_scrollback(&id, after_seq, max_bytes) {
-                Ok(replay) => json_ok(200, &json!(replay)),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "GET", TERMINALS_READ_PATH, move |req| {
+        if let Err(resp) = authenticate_request(&id_read, req) {
+            return resp;
+        }
+        let Some(id) = query_param(req.query.as_deref(), "id") else {
+            return json_err(400, "missing_id", "query parameter `id` is required");
+        };
+        let after_seq = query_param(req.query.as_deref(), "afterSeq")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let max_bytes = query_param(req.query.as_deref(), "maxBytes")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        match mgr_read.read_scrollback(&id, after_seq, max_bytes) {
+            Ok(replay) => json_ok(200, &json!(replay)),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     register_terminal_mutation_routes(router, identity, manager)
 }
@@ -269,121 +238,91 @@ fn register_terminal_mutation_routes(
     manager: Arc<TerminalManager>,
 ) -> Result<(), RouteConflictError> {
     let (id_wr, mgr_wr) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_WRITE_PATH,
-        TERMINALS_COMPAT_WRITE_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_wr, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: WriteBody = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            match mgr_wr.write_input(&body.id, &principal, &body.data, wall_now_ms()) {
-                Ok(written) => json_ok(200, &json!({ "id": body.id, "written": written })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "POST", TERMINALS_WRITE_PATH, move |req| {
+        let principal = match authenticate_request(&id_wr, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: WriteBody = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        match mgr_wr.write_input(&body.id, &principal, &body.data, wall_now_ms()) {
+            Ok(written) => json_ok(200, &json!({ "id": body.id, "written": written })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     let (id_rsz, mgr_rsz) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_RESIZE_PATH,
-        TERMINALS_COMPAT_RESIZE_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_rsz, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: ResizeBody = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            match mgr_rsz.resize(
-                &body.id,
-                body.viewer_id.as_deref(),
-                &principal,
-                body.cols,
-                body.rows,
-                wall_now_ms(),
-            ) {
-                Ok((cols, rows)) => json_ok(200, &json!({ "id": body.id, "cols": cols, "rows": rows })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "POST", TERMINALS_RESIZE_PATH, move |req| {
+        let principal = match authenticate_request(&id_rsz, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: ResizeBody = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        match mgr_rsz.resize(
+            &body.id,
+            body.viewer_id.as_deref(),
+            &principal,
+            body.cols,
+            body.rows,
+            wall_now_ms(),
+        ) {
+            Ok((cols, rows)) => json_ok(200, &json!({ "id": body.id, "cols": cols, "rows": rows })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     let (id_gr, mgr_gr) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_GRANT_PATH,
-        TERMINALS_COMPAT_GRANT_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_gr, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: PrincipalTargetBody = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            match mgr_gr.grant_write(&body.id, &principal, &body.principal, wall_now_ms()) {
-                Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "POST", TERMINALS_GRANT_PATH, move |req| {
+        let principal = match authenticate_request(&id_gr, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: PrincipalTargetBody = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        match mgr_gr.grant_write(&body.id, &principal, &body.principal, wall_now_ms()) {
+            Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     let (id_rev, mgr_rev) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_REVOKE_PATH,
-        TERMINALS_COMPAT_REVOKE_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_rev, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: PrincipalTargetBody = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            match mgr_rev.revoke_viewer(&body.id, &principal, &body.principal, wall_now_ms()) {
-                Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )?;
+    register_terminal_route(router, "POST", TERMINALS_REVOKE_PATH, move |req| {
+        let principal = match authenticate_request(&id_rev, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: PrincipalTargetBody = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        match mgr_rev.revoke_viewer(&body.id, &principal, &body.principal, wall_now_ms()) {
+            Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })?;
 
     let (id_cl, mgr_cl) = (Arc::clone(&identity), Arc::clone(&manager));
-    register_mirrored(
-        router,
-        "POST",
-        TERMINALS_CLOSE_PATH,
-        TERMINALS_COMPAT_CLOSE_PATH,
-        move |req| {
-            let principal = match authenticate_request(&id_cl, req) {
-                Ok(p) => p,
-                Err(resp) => return resp,
-            };
-            let body: CloseBody = match parse_body(&req.body) {
-                Ok(b) => b,
-                Err(resp) => return resp,
-            };
-            match mgr_cl.close(&body.id, &principal, wall_now_ms()) {
-                Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
-                Err(err) => map_terminal_error(&err),
-            }
-        },
-    )
+    register_terminal_route(router, "POST", TERMINALS_CLOSE_PATH, move |req| {
+        let principal = match authenticate_request(&id_cl, req) {
+            Ok(p) => p,
+            Err(resp) => return resp,
+        };
+        let body: CloseBody = match parse_body(&req.body) {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        match mgr_cl.close(&body.id, &principal, wall_now_ms()) {
+            Ok(handle) => json_ok(200, &json!({ "terminal": handle })),
+            Err(err) => map_terminal_error(&err),
+        }
+    })
 }
 
 async fn send_ws_event(writer: &mut tokio::net::tcp::OwnedWriteHalf, event: &TerminalServerEvent) -> bool {
@@ -409,7 +348,7 @@ fn validate_ws_bearer(req: &ParsedHttpRequest, router: &HttpRouter) -> Result<()
         .map_err(|_| json_err(401, "unauthorized", "invalid bearer token"))
 }
 
-/// Handles authenticated WebSocket attach on `/_pi-roam/terminals/ws` (and `/_p4/terminals/ws`).
+/// Handles authenticated WebSocket attach on `/_ultron-roam/terminals/ws`.
 pub async fn handle_terminal_ws_upgrade(
     mut stream: TcpStream,
     req: ParsedHttpRequest,

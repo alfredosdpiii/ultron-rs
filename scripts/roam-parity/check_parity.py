@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify and generate the Pi Roam parity ledger pinned to upstream d5c6ac06."""
+"""Verify and generate the Ultron Roam parity ledger pinned to upstream d5c6ac06."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ ULTRON_BASE_SHA = "20cd82dd"
 KNOWN_CO_LOCATED_CYCLES = [["pi.chrome", "pi.things"]]
 
 CONTRACT_IMPORT_RE = re.compile(
-    r'@earendil-works/pi-roam/v1/(?:(?:server|worker|web)/)?([a-z0-9-]+)'
+    r'@ultron/roam/v1/(?:(?:server|worker|web)/)?([a-z0-9-]+)'
 )
 PARSE_ARGS_BLOCK_RE = re.compile(
     r'function commandLine\(\)\s*\{.*?options:\s*\{(.*?)\}\s*,\s*allowPositionals:\s*true',
@@ -396,7 +396,7 @@ def verify_redaction_fixtures() -> list[str]:
             "owner_secret_987654",
         ),
         (
-            "dir=/tmp/pi-roam-test-99/data id=550e8400-e29b-41d4-a716-446655440000 at=2026-12-29T01:25:13.456Z",
+            "dir=/tmp/ultron-roam-test-99/data id=550e8400-e29b-41d4-a716-446655440000 at=2026-12-29T01:25:13.456Z",
             "550e8400-e29b-41d4-a716-446655440000",
         ),
     ]
@@ -411,7 +411,7 @@ def verify_redaction_fixtures() -> list[str]:
 
 
 def parse_cli_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Verify Pi Roam parity ledger and fixtures.")
+    parser = argparse.ArgumentParser(description="Verify Ultron Roam parity ledger and fixtures.")
     parser.add_argument(
         "--ledger",
         type=Path,
@@ -422,7 +422,7 @@ def parse_cli_args() -> argparse.Namespace:
         "--ref",
         type=Path,
         default=None,
-        help="Path to pinned Pi Roam reference checkout (e.g. /tmp/pi-roam-ref)",
+        help="Path to pinned Ultron Roam reference checkout (e.g. /tmp/ultron-roam-ref)",
     )
     parser.add_argument(
         "--write",

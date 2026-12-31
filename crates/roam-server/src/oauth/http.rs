@@ -14,10 +14,10 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-pub const OAUTH_CALLBACK_PATH: &str = "/_pi-roam/oauth/callback";
-pub const OAUTH_ATTEMPTS_PATH: &str = "/_pi-roam/oauth/attempts";
-pub const OAUTH_ATTEMPT_STATUS_PATH: &str = "/_pi-roam/oauth/attempts/status";
-pub const OAUTH_ATTEMPT_CANCEL_PATH: &str = "/_pi-roam/oauth/attempts/cancel";
+pub const OAUTH_CALLBACK_PATH: &str = "/_ultron-roam/oauth/callback";
+pub const OAUTH_ATTEMPTS_PATH: &str = "/_ultron-roam/oauth/attempts";
+pub const OAUTH_ATTEMPT_STATUS_PATH: &str = "/_ultron-roam/oauth/attempts/status";
+pub const OAUTH_ATTEMPT_CANCEL_PATH: &str = "/_ultron-roam/oauth/attempts/cancel";
 
 const OAUTH_PAGE_STYLE: &str = "body{font-family:system-ui,-apple-system,sans-serif;background:#0e1116;color:#e6edf3;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}main{max-width:420px;padding:28px;border:1px solid #30363d;border-radius:12px;background:#161b22}h1{font-size:1.15rem;margin:0 0 8px}p{font-size:.95rem;line-height:1.45;color:#9da7b3;margin:0}";
 
@@ -209,7 +209,7 @@ impl OAuthHttpState {
     }
 }
 
-/// Registers `/_pi-roam/oauth/{callback,attempts,attempts/status,attempts/cancel}` and `/_p4/` mirrors.
+/// Registers `/_ultron-roam/oauth/{callback,attempts,attempts/status,attempts/cancel}`.
 pub fn register_oauth_routes(
     router: &HttpRouter,
     registry: Arc<OAuthReturnRegistry>,

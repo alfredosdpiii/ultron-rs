@@ -56,11 +56,11 @@ impl BuiltInServerRuntimeFacet for SignInServerFacet {
                     "plugin": "pi.sign-in",
                     "version": env!("CARGO_PKG_VERSION"),
                     "routes": [
-                        "GET /_pi-roam/signed-in",
-                        "GET /_pi-roam/redeem",
-                        "POST /_pi-roam/redeem",
-                        "POST /_pi-roam/sign-out",
-                        "POST /_pi-roam/invites",
+                        "GET /_ultron-roam/signed-in",
+                        "GET /_ultron-roam/redeem",
+                        "POST /_ultron-roam/redeem",
+                        "POST /_ultron-roam/sign-out",
+                        "POST /_ultron-roam/invites",
                     ],
                 }))
             },
@@ -68,11 +68,11 @@ impl BuiltInServerRuntimeFacet for SignInServerFacet {
         Ok(Offers {
             contracts: vec![cap],
             routes: vec![
-                "GET /_pi-roam/signed-in".to_owned(),
-                "GET /_pi-roam/redeem".to_owned(),
-                "POST /_pi-roam/redeem".to_owned(),
-                "POST /_pi-roam/sign-out".to_owned(),
-                "POST /_pi-roam/invites".to_owned(),
+                "GET /_ultron-roam/signed-in".to_owned(),
+                "GET /_ultron-roam/redeem".to_owned(),
+                "POST /_ultron-roam/redeem".to_owned(),
+                "POST /_ultron-roam/sign-out".to_owned(),
+                "POST /_ultron-roam/invites".to_owned(),
             ],
             registries: vec!["sign-ins".to_owned(), "invites".to_owned()],
         })

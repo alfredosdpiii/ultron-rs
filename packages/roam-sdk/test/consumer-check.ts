@@ -1,11 +1,11 @@
-import * as eV1 from "@earendil-works/pi-roam/v1";
-import * as eServer from "@earendil-works/pi-roam/v1/server";
-import * as eWorker from "@earendil-works/pi-roam/v1/worker";
-import * as eWeb from "@earendil-works/pi-roam/v1/web";
-import * as eWebKit from "@earendil-works/pi-roam/v1/web/kit";
-import * as eTesting from "@earendil-works/pi-roam/v1/testing";
-import * as eTestingComponent from "@earendil-works/pi-roam/v1/testing/component";
-import * as eTestingRegister from "@earendil-works/pi-roam/v1/testing/register";
+import * as eV1 from "@ultron/roam/v1";
+import * as eServer from "@ultron/roam/v1/server";
+import * as eWorker from "@ultron/roam/v1/worker";
+import * as eWeb from "@ultron/roam/v1/web";
+import * as eWebKit from "@ultron/roam/v1/web/kit";
+import * as eTesting from "@ultron/roam/v1/testing";
+import * as eTestingComponent from "@ultron/roam/v1/testing/component";
+import * as eTestingRegister from "@ultron/roam/v1/testing/register";
 
 import * as uV1 from "@ultron/roam/v1";
 import * as uServer from "@ultron/roam/v1/server";

@@ -9,13 +9,13 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const PROMPT_ASSEMBLE_PATH: &str = "/_pi-roam/prompt/assemble";
-pub const PROMPT_TEMPLATE_EXPAND_PATH: &str = "/_pi-roam/prompt/template/expand";
-pub const PROMPT_SOURCES_PATH: &str = "/_pi-roam/prompt/sources";
-pub const DOCS_LIST_PATH: &str = "/_pi-roam/docs/list";
-pub const DOCS_READ_PATH: &str = "/_pi-roam/docs/read";
-pub const DOCS_OUTLINE_PATH: &str = "/_pi-roam/docs/outline";
-pub const DOCS_SECTION_PATH: &str = "/_pi-roam/docs/section";
+pub const PROMPT_ASSEMBLE_PATH: &str = "/_ultron-roam/prompt/assemble";
+pub const PROMPT_TEMPLATE_EXPAND_PATH: &str = "/_ultron-roam/prompt/template/expand";
+pub const PROMPT_SOURCES_PATH: &str = "/_ultron-roam/prompt/sources";
+pub const DOCS_LIST_PATH: &str = "/_ultron-roam/docs/list";
+pub const DOCS_READ_PATH: &str = "/_ultron-roam/docs/read";
+pub const DOCS_OUTLINE_PATH: &str = "/_ultron-roam/docs/outline";
+pub const DOCS_SECTION_PATH: &str = "/_ultron-roam/docs/section";
 
 #[derive(Clone)]
 pub struct PromptDocsService {

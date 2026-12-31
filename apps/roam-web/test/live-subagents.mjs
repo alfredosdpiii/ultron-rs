@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -153,7 +153,7 @@ try {
 	assert.ok(tokenIdx !== -1, `missing #token= in ${loginJson.url}`);
 	const linkToken = loginJson.url.slice(tokenIdx + "#token=".length).trim();
 
-	const redeemRes = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const redeemRes = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ token: linkToken, label: "pr41-e2e" }),
@@ -161,7 +161,7 @@ try {
 	assert.equal(redeemRes.status, 200);
 	const { token: ownerToken } = await redeemRes.json();
 
-	const createRes = await fetch(`${baseUrl}/_pi-roam/sessions`, {
+	const createRes = await fetch(`${baseUrl}/_ultron-roam/sessions`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownerToken}` },
 		body: JSON.stringify({ name: "PR-41 Parent Session", folderPath: ".", model: "roam-pro" }),
@@ -169,7 +169,7 @@ try {
 	assert.equal(createRes.status, 201);
 	const { session } = await createRes.json();
 
-	const seedRes = await fetch(`${baseUrl}/_pi-roam/sessions/${session.id}/submit`, {
+	const seedRes = await fetch(`${baseUrl}/_ultron-roam/sessions/${session.id}/submit`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Authorization: `Bearer ${ownerToken}` },
 		body: JSON.stringify({ prompt: "Parent context turn", providerUrl }),
@@ -259,7 +259,7 @@ try {
 		assert.equal(card.transitions, 1, `expected single terminal transition for ${card.childId}`);
 	}
 
-	const listRes = await fetch(`${baseUrl}/_pi-roam/children/list?parentSessionId=${encodeURIComponent(session.id)}`, {
+	const listRes = await fetch(`${baseUrl}/_ultron-roam/children/list?parentSessionId=${encodeURIComponent(session.id)}`, {
 		headers: { Authorization: `Bearer ${ownerToken}` },
 	});
 	assert.equal(listRes.status, 200);
@@ -267,7 +267,7 @@ try {
 	assert.equal(listBody.children.length, 2);
 	assert.ok(listBody.children.every((c) => c.state === "cancelled" && c.resultRef?.status === "cancelled"));
 
-	const statusRes = await fetch(`${baseUrl}/_pi-roam/children/status`, {
+	const statusRes = await fetch(`${baseUrl}/_ultron-roam/children/status`, {
 		headers: { Authorization: `Bearer ${ownerToken}` },
 	});
 	assert.equal(statusRes.status, 200);

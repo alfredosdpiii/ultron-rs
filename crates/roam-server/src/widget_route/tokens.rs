@@ -61,7 +61,7 @@ impl OneTimeTokenStore {
                 consumed: false,
             },
         );
-        let load_url = format!("/_pi-roam/widgets/frame/{widget_id}/{version}/{token}");
+        let load_url = format!("/_ultron-roam/widgets/frame/{widget_id}/{version}/{token}");
         Ok(IssuedLoadToken {
             token,
             widget_id: widget_id.to_owned(),

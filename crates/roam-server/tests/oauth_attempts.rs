@@ -377,7 +377,7 @@ fn pkce_s256_and_constant_time_state_binding() {
 
 #[test]
 fn code_redaction_scrubs_urls_queries_and_json() {
-    let url = "http://127.0.0.1:4123/_pi-roam/oauth/callback?code=SECRET_CODE_99&state=st1&code_verifier=VERIF_77";
+    let url = "http://127.0.0.1:4123/_ultron-roam/oauth/callback?code=SECRET_CODE_99&state=st1&code_verifier=VERIF_77";
     let scrubbed = scrub_oauth_code(url);
     assert!(!scrubbed.contains("SECRET_CODE_99"));
     assert!(!scrubbed.contains("VERIF_77"));
@@ -416,7 +416,7 @@ fn redirect_allowlist_and_host_policy_enforcement() {
     assert!(
         allowlist
             .validate(
-                "http://127.0.0.1:4567/_pi-roam/oauth/callback",
+                "http://127.0.0.1:4567/_ultron-roam/oauth/callback",
                 &accepts,
                 "http://127.0.0.1:4567",
                 &policy,
@@ -426,9 +426,9 @@ fn redirect_allowlist_and_host_policy_enforcement() {
     assert!(
         allowlist
             .validate(
-                "http://127.0.0.1:4567/_p4/oauth/callback",
+                "http://localhost:4567/_ultron-roam/oauth/callback",
                 &accepts,
-                "http://127.0.0.1:4567",
+                "http://localhost:4567",
                 &policy,
             )
             .is_ok()
@@ -444,7 +444,7 @@ fn redirect_allowlist_and_host_policy_enforcement() {
     ));
     assert!(matches!(
         allowlist.validate(
-            "http://127.0.0.1:9999/_pi-roam/oauth/callback",
+            "http://127.0.0.1:9999/_ultron-roam/oauth/callback",
             &accepts,
             "http://127.0.0.1:4567",
             &policy,
@@ -453,7 +453,7 @@ fn redirect_allowlist_and_host_policy_enforcement() {
     ));
     assert!(matches!(
         allowlist.validate(
-            "http://example.com/_pi-roam/oauth/callback",
+            "http://example.com/_ultron-roam/oauth/callback",
             &RedirectAccepts::Any,
             "http://example.com",
             &policy,
@@ -462,7 +462,7 @@ fn redirect_allowlist_and_host_policy_enforcement() {
     ));
     assert!(matches!(
         allowlist.validate(
-            "https://unlisted.example.com/_pi-roam/oauth/callback",
+            "https://unlisted.example.com/_ultron-roam/oauth/callback",
             &RedirectAccepts::Any,
             "https://unlisted.example.com",
             &policy,
@@ -473,7 +473,7 @@ fn redirect_allowlist_and_host_policy_enforcement() {
     assert!(
         allowlist
             .validate(
-                "https://roam.example.com/_pi-roam/oauth/callback",
+                "https://roam.example.com/_ultron-roam/oauth/callback",
                 &RedirectAccepts::Any,
                 "https://roam.example.com",
                 &policy,
@@ -646,7 +646,7 @@ async fn live_real_surface_concurrent_reverse_order_replay_and_cancel() {
         OAUTH_ATTEMPTS_PATH,
         &[("Authorization", &auth_b), ("Content-Type", "application/json")],
         format!(
-            r#"{{"providerId":"provider-beta","redirectUri":"http://127.0.0.1:{}/_p4/oauth/callback"}}"#,
+            r#"{{"providerId":"provider-beta","redirectUri":"http://127.0.0.1:{}/_ultron-roam/oauth/callback"}}"#,
             server.port()
         )
         .as_bytes(),

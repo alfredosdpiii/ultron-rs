@@ -386,7 +386,7 @@ fn ultron_branding_migration_is_strictly_opt_in() {
     let tmp = test_tempdir();
     let data = tmp.path().join("branding");
     build_supported_pre_reset_fixture(&data).expect("build");
-    fs::write(data.join("pi-roam.json"), r#"{"name":"pi-roam"}"#).expect("write legacy branding");
+    fs::write(data.join("legacy-roam.json"), r#"{"name":"ultron-roam"}"#).expect("write legacy branding");
 
     let report = migrate_data_dir(&data, &MigrateOptions::real_now(FIXED_NOW_MS)).expect("upstream migrate");
     assert!(!report.branding_migrated);

@@ -1,13 +1,12 @@
-//! Authenticated HTTP routes for scoped port forwards under `/_pi-roam/ports/*`
-//! mirrored under `/_p4/ports/*`, plus raw-stream proxy dispatch for `/_pi-roam/ports/proxy/<id>/*`.
+//! Authenticated HTTP routes for scoped port forwards under `/_ultron-roam/ports/*`,
+//! plus raw-stream proxy dispatch for `/_ultron-roam/ports/proxy/<id>/*`.
 
 use super::manager::PortForwardManager;
 use super::proxy::proxy_forward_connection;
 use super::types::{ForwardError, ForwardVisibility, OpenForwardRequest, PortForward};
 use crate::http::parser::ParsedHttpRequest;
 use crate::http::router::{
-    AdmittedHttpRequest, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse, RouteConflictError, RouteHandler,
-    base_routes,
+    AdmittedHttpRequest, BASE_PREFIX, HttpRouter, RoamHttpResponse, RouteConflictError, RouteHandler, base_routes,
 };
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
@@ -17,15 +16,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 
-pub const PORTS_LIST_PATH: &str = "/_pi-roam/ports/list";
-pub const PORTS_OPEN_PATH: &str = "/_pi-roam/ports/open";
-pub const PORTS_WITHDRAW_PATH: &str = "/_pi-roam/ports/withdraw";
-pub const PORTS_VISIBILITY_PATH: &str = "/_pi-roam/ports/visibility";
-pub const PORTS_GRANT_PATH: &str = "/_pi-roam/ports/grant";
-pub const PORTS_REVOKE_PATH: &str = "/_pi-roam/ports/revoke";
-pub const PORTS_CARRIERS_PATH: &str = "/_pi-roam/ports/carriers";
-pub const PORTS_PROXY_PREFIX: &str = "/_pi-roam/ports/proxy/";
-pub const PORTS_PROXY_COMPAT_PREFIX: &str = "/_p4/ports/proxy/";
+pub const PORTS_LIST_PATH: &str = "/_ultron-roam/ports/list";
+pub const PORTS_OPEN_PATH: &str = "/_ultron-roam/ports/open";
+pub const PORTS_WITHDRAW_PATH: &str = "/_ultron-roam/ports/withdraw";
+pub const PORTS_VISIBILITY_PATH: &str = "/_ultron-roam/ports/visibility";
+pub const PORTS_GRANT_PATH: &str = "/_ultron-roam/ports/grant";
+pub const PORTS_REVOKE_PATH: &str = "/_ultron-roam/ports/revoke";
+pub const PORTS_CARRIERS_PATH: &str = "/_ultron-roam/ports/carriers";
+pub const PORTS_PROXY_PREFIX: &str = "/_ultron-roam/ports/proxy/";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,15 +135,10 @@ where
     })
 }
 
-/// Extracts `(forward_id, upstream_path, proxy_prefix)` from `/_pi-roam/ports/proxy/<id>[/...]`
-/// or `/_p4/ports/proxy/<id>[/...]`.
+/// Extracts `(forward_id, upstream_path, proxy_prefix)` from `/_ultron-roam/ports/proxy/<id>[/...]`.
 pub fn parse_port_proxy_path(path: &str) -> Option<(String, String, String)> {
-    let (base, rest) = if let Some(rest) = path.strip_prefix(PORTS_PROXY_PREFIX) {
-        (format!("{BASE_PREFIX}/ports/proxy"), rest)
-    } else {
-        let rest = path.strip_prefix(PORTS_PROXY_COMPAT_PREFIX)?;
-        (format!("{OLD_BASE_PREFIX}/ports/proxy"), rest)
-    };
+    let rest = path.strip_prefix(PORTS_PROXY_PREFIX)?;
+    let base = format!("{BASE_PREFIX}/ports/proxy");
     let (forward_id, suffix) = match rest.split_once('/') {
         Some((fid, tail)) => (fid, format!("/{tail}")),
         None => (rest, "/".to_owned()),
@@ -156,7 +149,7 @@ pub fn parse_port_proxy_path(path: &str) -> Option<(String, String, String)> {
     Some((forward_id.to_owned(), suffix, format!("{base}/{forward_id}")))
 }
 
-/// Handles a raw TCP stream routed to `/_pi-roam/ports/proxy/<id>/*` or `/_p4/ports/proxy/<id>/*`.
+/// Handles a raw TCP stream routed to `/_ultron-roam/ports/proxy/<id>/*`.
 pub async fn handle_port_proxy_stream(
     stream: TcpStream,
     req: ParsedHttpRequest,

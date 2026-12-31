@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -142,7 +142,7 @@ try {
 	assert.ok(tokenIdx !== -1, `missing #token= in ${loginJson.url}`);
 	const ownerLinkToken = loginJson.url.slice(tokenIdx + "#token=".length).trim();
 
-	const redeemRes = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const redeemRes = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Origin: baseUrl },
 		body: JSON.stringify({ token: ownerLinkToken, label: "live-sessions-e2e", kind: "owner" }),
@@ -223,7 +223,7 @@ try {
 	);
 
 	const betaBeforeRestart = await (
-		await fetch(`${baseUrl}/_pi-roam/sessions/${beta.id}`, {
+		await fetch(`${baseUrl}/_ultron-roam/sessions/${beta.id}`, {
 			headers: { Authorization: `Bearer ${ownerToken}` },
 		})
 	).json();
@@ -252,7 +252,7 @@ try {
 	await page.waitForFunction(() => document.querySelectorAll('[data-testid^="session-row-"]').length === 1);
 
 	const betaAfterRemove = await (
-		await fetch(`${baseUrl}/_pi-roam/sessions/${beta.id}`, {
+		await fetch(`${baseUrl}/_ultron-roam/sessions/${beta.id}`, {
 			headers: { Authorization: `Bearer ${ownerToken}` },
 		})
 	).json();
@@ -263,7 +263,7 @@ try {
 	assert.equal(betaAfterRemove.recentHistory.totalEntries, betaBeforeRestart.recentHistory.totalEntries);
 
 	const alphaAccessAfterRemove = await (
-		await fetch(`${baseUrl}/_pi-roam/sessions/${alpha.id}/access?action=subscribe`, {
+		await fetch(`${baseUrl}/_ultron-roam/sessions/${alpha.id}/access?action=subscribe`, {
 			headers: { Authorization: `Bearer ${ownerToken}` },
 		})
 	).json();

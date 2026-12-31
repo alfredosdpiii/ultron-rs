@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const PREFERENCES_PATH: &str = "/_pi-roam/preferences";
-pub const PREFERENCES_MIGRATE_PATH: &str = "/_pi-roam/preferences/migrate";
-pub const COMMANDS_BINDINGS_PATH: &str = "/_pi-roam/commands/bindings";
-pub const COMMANDS_KEYBINDINGS_JSON_PATH: &str = "/_pi-roam/commands/keybindings-json";
-pub const COMMANDS_RESET_PATH: &str = "/_pi-roam/commands/reset";
+pub const PREFERENCES_PATH: &str = "/_ultron-roam/preferences";
+pub const PREFERENCES_MIGRATE_PATH: &str = "/_ultron-roam/preferences/migrate";
+pub const COMMANDS_BINDINGS_PATH: &str = "/_ultron-roam/commands/bindings";
+pub const COMMANDS_KEYBINDINGS_JSON_PATH: &str = "/_ultron-roam/commands/keybindings-json";
+pub const COMMANDS_RESET_PATH: &str = "/_ultron-roam/commands/reset";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,7 +105,7 @@ fn extract_query_param<'a>(query: Option<&'a str>, name: &str) -> Option<&'a str
     None
 }
 
-/// Registers `/_pi-roam/preferences*` and `/_pi-roam/commands/*` (and their `/_p4/` mirrors).
+/// Registers `/_ultron-roam/preferences*` and `/_ultron-roam/commands/*`.
 pub fn register_preferences_routes(
     router: &HttpRouter,
     identity: Arc<IdentityStore>,

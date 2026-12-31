@@ -669,7 +669,7 @@ async fn session_ten_thousand_entry_ws_open_to_first_page_perf() {
         let t0 = Instant::now();
         let mut stream = TcpStream::connect(&addr).await.expect("connect ws");
         let req = format!(
-            "GET /_pi-roam/sessions/{}/ws?limit=50 HTTP/1.1\r\n\
+            "GET /_ultron-roam/sessions/{}/ws?limit=50 HTTP/1.1\r\n\
              Host: {addr}\r\n\
              Origin: http://{addr}\r\n\
              Upgrade: websocket\r\n\

@@ -54,7 +54,7 @@ test("widget-bridge stateful fuzzer: 64 seeds x 250 ops (16,000 ops)", () => {
 					channel: BRIDGE_CHANNEL,
 					kind: "error",
 					source: step % 2 === 0 ? "blocked" : "uncaught",
-					text: `Failure at http://127.0.0.1:8799/_pi-roam/widgets/frame/w1/1/${token}:5:5`,
+					text: `Failure at http://127.0.0.1:8799/_ultron-roam/widgets/frame/w1/1/${token}:5:5`,
 				});
 				assert.ok(msg && msg.kind === "error");
 				assert.ok(!msg.report.text.includes(token), "token leaked in error report");

@@ -622,7 +622,7 @@ async fn model_calls_booted_server_http_auth_and_end_to_end_routes() {
 
     let (st_unauth_primary, _) = http_raw(port, "GET", MODEL_CALLS_MODELS_PATH, None, None).await;
     assert_eq!(st_unauth_primary, 401);
-    let p4_models = MODEL_CALLS_MODELS_PATH.replace("/_pi-roam/", "/_p4/");
+    let p4_models = MODEL_CALLS_MODELS_PATH.to_owned();
     let (st_unauth_compat, _) = http_raw(port, "GET", &p4_models, None, None).await;
     assert_eq!(st_unauth_compat, 401);
 

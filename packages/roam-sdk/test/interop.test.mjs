@@ -10,8 +10,6 @@ const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SDK_ROOT = path.resolve(TEST_DIR, "..");
 const REPO_ROOT = path.resolve(SDK_ROOT, "../..");
 const ULTRON_PKG = JSON.parse(readFileSync(path.join(SDK_ROOT, "package.json"), "utf8"));
-const COMPAT_DIR = path.join(SDK_ROOT, "compat/earendil-pi-roam");
-const COMPAT_PKG = JSON.parse(readFileSync(path.join(COMPAT_DIR, "package.json"), "utf8"));
 
 function resolveFromExports(specifier, pkgName, pkgJson, baseDir) {
 	if (!specifier.startsWith(`${pkgName}/`)) return undefined;
@@ -24,9 +22,7 @@ function resolveFromExports(specifier, pkgName, pkgJson, baseDir) {
 
 registerHooks({
 	resolve(specifier, context, nextResolve) {
-		const hit =
-			resolveFromExports(specifier, "@ultron/roam", ULTRON_PKG, SDK_ROOT) ??
-			resolveFromExports(specifier, "@earendil-works/pi-roam", COMPAT_PKG, COMPAT_DIR);
+		const hit = resolveFromExports(specifier, "@ultron/roam", ULTRON_PKG, SDK_ROOT);
 		if (hit) return { url: hit, shortCircuit: true };
 		return nextResolve(specifier, context);
 	},
@@ -68,13 +64,10 @@ const ALL_SUBPATHS = [
 	"v1/testing/register",
 ];
 
-test("every supported v1 subpath imports cleanly under both @earendil-works/pi-roam and @ultron/roam", async () => {
+test("every supported v1 subpath imports cleanly under @ultron/roam", async () => {
 	for (const sub of ALL_SUBPATHS) {
-		const eMod = await import(`@earendil-works/pi-roam/${sub}`);
 		const uMod = await import(`@ultron/roam/${sub}`);
-		assert.equal(eMod.SUBPATH, `./${sub}`);
 		assert.equal(uMod.SUBPATH, `./${sub}`);
-		assert.deepEqual(Object.keys(eMod).sort(), Object.keys(uMod).sort());
 	}
 });
 
@@ -94,7 +87,7 @@ test("v1 export inventory covers all upstream d5c6ac06 subpaths and never stubs 
 
 test("all 27 Gate B Chord v6 vectors round-trip byte-for-byte identically across TS and Rust roam-wire-codec", async () => {
 	const { decodeFrame, decodeHex, encodeFrame, encodeHex, openPartJson, validateSegmentRefs } = await import(
-		"@earendil-works/pi-roam/v1"
+		"@ultron/roam/v1"
 	);
 	const rustBin = locateRustBinary();
 	const fixturePath = path.join(REPO_ROOT, "crates/roam-core/testdata/wire/gate_b_chord_v6_vectors.json");
@@ -162,7 +155,7 @@ test("corrupt and unsupported-version frames return identical structured WireCod
 });
 
 test("BridgeCall valid and invalid messages match byte-for-byte and error-for-error across TS and Rust", async () => {
-	const { parseBridgeMessage } = await import("@earendil-works/pi-roam/v1/web");
+	const { parseBridgeMessage } = await import("@ultron/roam/v1/web");
 	const { WireCodecError } = await import("@ultron/roam/v1");
 	const rustBin = locateRustBinary();
 	const fixturePath = path.join(REPO_ROOT, "crates/roam-core/testdata/wire/bridge_messages.json");

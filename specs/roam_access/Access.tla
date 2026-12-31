@@ -1,7 +1,7 @@
 ---- MODULE Access ----
 EXTENDS Naturals, Sequences
 
-\* Formal model of PR-11 Pi Roam access control:
+\* Formal model of PR-11 Ultron Roam access control:
 \*   - Two-pass role_at (Pass 1 Admin/Elevation passes None & Private with zero extras;
 \*     Pass 2 stops at first Private boundary)
 \*   - thing_rung (direct thing row uncapped, thing_none blocks from all sides,

@@ -55,7 +55,7 @@ fn write_plugin_fixture(dir: &Path, name: &str, pkg_prefix: &str) {
                 "./web": "./web.mjs"
             },
             "peerDependencies": {
-                "@earendil-works/pi-roam": "=1.0.2",
+                "@ultron/roam": "=1.0.2",
                 "react": "=19.1.0",
                 "react-dom": "=19.1.0"
             },
@@ -132,7 +132,7 @@ async fn third_party_node_host_runs_both_dual_package_names_and_enforces_refusal
     assert_eq!(host.spawn_count(), 0, "no Node process spawned before third-party load");
 
     let bad_ns = make_tempdir();
-    write_plugin_fixture(bad_ns.path(), "pi.forbidden", "@earendil-works/pi-roam");
+    write_plugin_fixture(bad_ns.path(), "pi.forbidden", "@ultron/roam");
     let err = host
         .load_plugin_dir(bad_ns.path())
         .await
@@ -141,7 +141,7 @@ async fn third_party_node_host_runs_both_dual_package_names_and_enforces_refusal
     assert_eq!(host.spawn_count(), 0, "reserved namespace must not spawn Node");
 
     let dir_a = make_tempdir();
-    write_plugin_fixture(dir_a.path(), "acme.alpha", "@earendil-works/pi-roam");
+    write_plugin_fixture(dir_a.path(), "acme.alpha", "@ultron/roam");
     let loaded_a = host.load_plugin_dir(dir_a.path()).await.expect("load acme.alpha");
     assert_eq!(loaded_a.plugin_id, "acme.alpha");
     assert!(loaded_a.actions.contains(&"increment".to_owned()));
@@ -184,13 +184,13 @@ async fn third_party_node_host_runs_both_dual_package_names_and_enforces_refusal
         ),
         (
             "acme.badmod",
-            "import '@earendil-works/pi-roam/internal';\nexport function register() {}\n",
+            "import '@ultron/roam/internal';\nexport function register() {}\n",
             RefusalCode::UnsupportedModule,
         ),
     ];
     for (name, override_src, expected_code) in negative_cases {
         let dir = make_tempdir();
-        write_plugin_fixture(dir.path(), name, "@earendil-works/pi-roam");
+        write_plugin_fixture(dir.path(), name, "@ultron/roam");
         write_file(dir.path(), "plugin.mjs", override_src);
         let err = host
             .load_plugin_dir(dir.path())
@@ -213,7 +213,7 @@ async fn third_party_node_host_runs_both_dual_package_names_and_enforces_refusal
 async fn third_party_ipc_benchmark_2000_ops_under_10ms_p95() {
     let host = ThirdPartyNodeHost::discover().expect("discover guest-host.mjs");
     let dir = make_tempdir();
-    write_plugin_fixture(dir.path(), "acme.bench", "@earendil-works/pi-roam");
+    write_plugin_fixture(dir.path(), "acme.bench", "@ultron/roam");
     host.load_plugin_dir(dir.path()).await.expect("load bench plugin");
 
     let report = host

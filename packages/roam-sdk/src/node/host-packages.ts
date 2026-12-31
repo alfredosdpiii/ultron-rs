@@ -1,7 +1,6 @@
-export const ROAM_PACKAGE_NAMES = ["@earendil-works/pi-roam", "@ultron/roam"] as const;
+export const ROAM_PACKAGE_NAMES = ["@ultron/roam"] as const;
 
 export const HOST_PACKAGES: ReadonlySet<string> = new Set([
-	"@earendil-works/pi-roam",
 	"@ultron/roam",
 	"react",
 	"react-dom",

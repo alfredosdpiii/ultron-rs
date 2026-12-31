@@ -1,4 +1,4 @@
-//! Authenticated HTTP routes for `/_pi-roam/mentions/*` (mirrored under `/_p4/mentions/*`).
+//! Authenticated HTTP routes for `/_ultron-roam/mentions/*`.
 
 use super::expand::{ExpandLimits, SendMentionContext, resolve_mentions_at_send};
 use super::registry::{
@@ -14,11 +14,11 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const MENTIONS_LOOKUP_PATH: &str = "/_pi-roam/mentions/lookup";
-pub const MENTIONS_SOURCES_PATH: &str = "/_pi-roam/mentions/sources";
-pub const MENTIONS_RESOLVE_PATH: &str = "/_pi-roam/mentions/resolve";
-pub const MENTIONS_REGISTER_SOURCE_PATH: &str = "/_pi-roam/mentions/sources/register";
-pub const MENTIONS_REVOKE_TARGET_PATH: &str = "/_pi-roam/mentions/targets/revoke";
+pub const MENTIONS_LOOKUP_PATH: &str = "/_ultron-roam/mentions/lookup";
+pub const MENTIONS_SOURCES_PATH: &str = "/_ultron-roam/mentions/sources";
+pub const MENTIONS_RESOLVE_PATH: &str = "/_ultron-roam/mentions/resolve";
+pub const MENTIONS_REGISTER_SOURCE_PATH: &str = "/_ultron-roam/mentions/sources/register";
+pub const MENTIONS_REVOKE_TARGET_PATH: &str = "/_ultron-roam/mentions/targets/revoke";
 
 #[derive(Clone)]
 pub struct MentionService {

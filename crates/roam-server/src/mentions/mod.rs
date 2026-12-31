@@ -1,5 +1,5 @@
 //! Server mention source registry, opaque mention tokens, worker-side resolve-at-send
-//! expansion, and authenticated HTTP routes (`/_pi-roam/mentions/*`).
+//! expansion, and authenticated HTTP routes (`/_ultron-roam/mentions/*`).
 
 pub mod expand;
 pub mod http;

@@ -14,24 +14,15 @@ pub const DEFAULT_OUTPUT_WINDOW_MS: u64 = 1_000;
 pub const DEFAULT_OUTPUT_MAX_BYTES_PER_WINDOW: usize = 256 * 1024;
 pub const DEFAULT_MAX_WRITE_BYTES: usize = 64 * 1024;
 
-pub const TERMINALS_LIST_PATH: &str = "/_pi-roam/terminals";
-pub const TERMINALS_COMPAT_LIST_PATH: &str = "/_p4/terminals";
-pub const TERMINALS_TICKET_PATH: &str = "/_pi-roam/terminals/ticket";
-pub const TERMINALS_COMPAT_TICKET_PATH: &str = "/_p4/terminals/ticket";
-pub const TERMINALS_READ_PATH: &str = "/_pi-roam/terminals/read";
-pub const TERMINALS_COMPAT_READ_PATH: &str = "/_p4/terminals/read";
-pub const TERMINALS_WRITE_PATH: &str = "/_pi-roam/terminals/write";
-pub const TERMINALS_COMPAT_WRITE_PATH: &str = "/_p4/terminals/write";
-pub const TERMINALS_RESIZE_PATH: &str = "/_pi-roam/terminals/resize";
-pub const TERMINALS_COMPAT_RESIZE_PATH: &str = "/_p4/terminals/resize";
-pub const TERMINALS_GRANT_PATH: &str = "/_pi-roam/terminals/grant";
-pub const TERMINALS_COMPAT_GRANT_PATH: &str = "/_p4/terminals/grant";
-pub const TERMINALS_REVOKE_PATH: &str = "/_pi-roam/terminals/revoke";
-pub const TERMINALS_COMPAT_REVOKE_PATH: &str = "/_p4/terminals/revoke";
-pub const TERMINALS_CLOSE_PATH: &str = "/_pi-roam/terminals/close";
-pub const TERMINALS_COMPAT_CLOSE_PATH: &str = "/_p4/terminals/close";
-pub const TERMINALS_WS_PATH: &str = "/_pi-roam/terminals/ws";
-pub const TERMINALS_COMPAT_WS_PATH: &str = "/_p4/terminals/ws";
+pub const TERMINALS_LIST_PATH: &str = "/_ultron-roam/terminals";
+pub const TERMINALS_TICKET_PATH: &str = "/_ultron-roam/terminals/ticket";
+pub const TERMINALS_READ_PATH: &str = "/_ultron-roam/terminals/read";
+pub const TERMINALS_WRITE_PATH: &str = "/_ultron-roam/terminals/write";
+pub const TERMINALS_RESIZE_PATH: &str = "/_ultron-roam/terminals/resize";
+pub const TERMINALS_GRANT_PATH: &str = "/_ultron-roam/terminals/grant";
+pub const TERMINALS_REVOKE_PATH: &str = "/_ultron-roam/terminals/revoke";
+pub const TERMINALS_CLOSE_PATH: &str = "/_ultron-roam/terminals/close";
+pub const TERMINALS_WS_PATH: &str = "/_ultron-roam/terminals/ws";
 pub const TERMINALS_WS_SUBPROTOCOL: &str = "roam.terminals.v1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@ import type { LocaleCatalogBundle } from "../types.ts";
 export const JA_BUNDLE: LocaleCatalogBundle = {
 	locale: "ja",
 	messages: {
-	"pi.shell.brand": "Pi Roam",
+	"pi.shell.brand": "Ultron Roam",
 	"pi.shell.nav.label": "メインナビゲーション",
 	"pi.shell.nav.home": "ホーム",
 	"pi.shell.nav.files": "ファイル",

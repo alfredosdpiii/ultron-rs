@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install, upgrade (with snapshot), or roll back a standalone Pi Roam release.
+# Install, upgrade (with snapshot), or roll back a standalone Ultron Roam release.
 #
 #   ./install.sh --prefix DIR
 #   ./install.sh --prefix DIR --rollback
@@ -128,4 +128,4 @@ for helper in install.sh rollback.sh verify-bundle.sh verify-bundle.py; do
 done
 
 "$python" "$share/verify-bundle.py" --prefix "$prefix"
-echo "Installed Pi Roam to $prefix (binaries: $bin/ultron, $bin/ultron-roam)"
+echo "Installed Ultron Roam to $prefix (binaries: $bin/ultron, $bin/ultron-roam)"

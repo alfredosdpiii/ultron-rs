@@ -6,7 +6,7 @@ import readline from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SDK_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const ROAM_PACKAGES = ["@earendil-works/pi-roam", "@ultron/roam"];
+const ROAM_PACKAGES = ["@ultron/roam"];
 const V1_SUBPATHS = {
 	"./v1": "src/v1/index.ts",
 	"./v1/server": "src/v1/server.ts",

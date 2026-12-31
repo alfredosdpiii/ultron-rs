@@ -1,4 +1,4 @@
-//! Authenticated HTTP routes (`/_pi-roam/backup/*`, mirrored under `/_p4/backup/*`)
+//! Authenticated HTTP routes (`/_ultron-roam/backup/*`)
 //! and local control socket command dispatch (`backup.*`).
 
 use crate::backup::{
@@ -18,13 +18,13 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub const BACKUP_STATUS_PATH: &str = "/_pi-roam/backup/status";
-pub const BACKUP_TARGETS_PATH: &str = "/_pi-roam/backup/targets";
-pub const BACKUP_RUN_PATH: &str = "/_pi-roam/backup/run";
-pub const BACKUP_DEVICES_PATH: &str = "/_pi-roam/backup/devices";
-pub const BACKUP_DEVICES_DOWNLOAD_PATH: &str = "/_pi-roam/backup/devices/download";
-pub const BACKUP_RESTORE_PREVIEW_PATH: &str = "/_pi-roam/backup/restore/preview";
-pub const BACKUP_RESTORE_APPLY_PATH: &str = "/_pi-roam/backup/restore/apply";
+pub const BACKUP_STATUS_PATH: &str = "/_ultron-roam/backup/status";
+pub const BACKUP_TARGETS_PATH: &str = "/_ultron-roam/backup/targets";
+pub const BACKUP_RUN_PATH: &str = "/_ultron-roam/backup/run";
+pub const BACKUP_DEVICES_PATH: &str = "/_ultron-roam/backup/devices";
+pub const BACKUP_DEVICES_DOWNLOAD_PATH: &str = "/_ultron-roam/backup/devices/download";
+pub const BACKUP_RESTORE_PREVIEW_PATH: &str = "/_ultron-roam/backup/restore/preview";
+pub const BACKUP_RESTORE_APPLY_PATH: &str = "/_ultron-roam/backup/restore/apply";
 
 type BackupRouteFn = fn(&Arc<BackupService>, &AdmittedHttpRequest) -> Result<Value, BackupError>;
 

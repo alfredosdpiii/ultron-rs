@@ -22,7 +22,7 @@ pub fn validate_schema_prefix(prefix: &str) -> Result<(), SqliteError> {
     Ok(())
 }
 
-/// Apply standard Pi Roam WAL, foreign-key, busy-timeout, and synchronous pragmas.
+/// Apply standard Ultron Roam WAL, foreign-key, busy-timeout, and synchronous pragmas.
 pub fn apply_pragmas(conn: &Connection, options: &SqliteOpenOptions, is_memory: bool) -> Result<(), SqliteError> {
     conn.execute_batch(&format!(
         "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = {};",

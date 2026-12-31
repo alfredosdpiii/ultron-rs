@@ -1,4 +1,4 @@
-//! Admission-gated HTTP/1.1 router: PWA assets, HTML shell, `/_pi-roam/` + `/_p4/` base routes,
+//! Admission-gated HTTP/1.1 router: PWA assets, HTML shell, `/_ultron-roam/` base routes,
 //! plugin routes with conflict checks, and `/chord` WebSocket handoff.
 
 use crate::assets::{AssetDisposition, EmbeddedAsset};
@@ -11,7 +11,7 @@ use crate::preferences::{PreferencesStore, register_preferences_routes};
 use crate::pwa::{INLINE_ASSET_SANDBOX_CSP, INSTALLABLE_PAGE_CSP, pwa_asset, render_shell_html};
 use crate::session::{SessionWorkspaceManager, extract_session_ws_id, handle_session_ws_upgrade};
 use crate::terminal_attach::{TerminalManager, handle_terminal_ws_upgrade, is_terminal_ws_path};
-use crate::turn::{HARNESS_WS_COMPAT_PATH, HARNESS_WS_PATH, ThingHarness, handle_harness_ws_upgrade};
+use crate::turn::{HARNESS_WS_PATH, ThingHarness, handle_harness_ws_upgrade};
 use crate::ws::handle_chord_upgrade;
 use roam_core::ports::security::{AdmittedOrigin, HttpAdmissionDecision, HttpAdmissionRequest};
 use roam_data::link::WsConfig;
@@ -30,10 +30,9 @@ use std::sync::{Arc, RwLock};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
-pub const BASE_PREFIX: &str = "/_pi-roam/";
-pub const OLD_BASE_PREFIX: &str = "/_p4/";
-pub const SIGNED_IN_PATH: &str = "/_pi-roam/signed-in";
-pub const HEALTH_PATH: &str = "/_pi-roam/health";
+pub const BASE_PREFIX: &str = "/_ultron-roam/";
+pub const SIGNED_IN_PATH: &str = "/_ultron-roam/signed-in";
+pub const HEALTH_PATH: &str = "/_ultron-roam/health";
 pub const WEB_BASE_PATH: &str = "/_chord/web/base";
 pub const WEB_METRICS_PATH: &str = "/_chord/web/metrics";
 
@@ -58,7 +57,6 @@ impl Default for WebBaseMeta {
     }
 }
 
-/// Mirrors every `"<METHOD> /_pi-roam/<rest>"` route under `"<METHOD> /_p4/<rest>"` (`base-routes.ts` parity).
 fn route_pattern_matches(pattern: &str, path: &str) -> bool {
     if !pattern.contains("/:") {
         return false;
@@ -78,15 +76,7 @@ fn route_pattern_matches(pattern: &str, path: &str) -> bool {
 }
 
 pub fn base_routes<V: Clone>(routes: BTreeMap<String, V>) -> BTreeMap<String, V> {
-    let mut served = routes.clone();
-    for (key, route) in routes {
-        if let Some((method, path)) = key.split_once(' ')
-            && let Some(suffix) = path.strip_prefix(BASE_PREFIX)
-        {
-            served.insert(format!("{method} {OLD_BASE_PREFIX}{suffix}"), route);
-        }
-    }
-    served
+    routes
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -576,7 +566,6 @@ impl HttpRouter {
             verified_relay: self.is_trusted_relay_peer(peer.ip()),
             is_chord_websocket: req.path == self.ws_config.path
                 || req.path == HARNESS_WS_PATH
-                || req.path == HARNESS_WS_COMPAT_PATH
                 || extract_session_ws_id(&req.path).is_some()
                 || is_terminal_ws_path(&req.path)
                 || (req.has_upgrade_websocket() && parse_port_proxy_path(&req.path).is_some()),
@@ -634,7 +623,7 @@ impl HttpRouter {
             return;
         }
 
-        if (req.path == HARNESS_WS_PATH || req.path == HARNESS_WS_COMPAT_PATH)
+        if req.path == HARNESS_WS_PATH
             && let Some(harness) = self.harness()
         {
             handle_harness_ws_upgrade(stream, req, &self, harness).await;
@@ -736,7 +725,7 @@ impl HttpRouter {
         if path == "/" {
             return Some(
                 self.serve_web_dist_index()
-                    .unwrap_or_else(|| RoamHttpResponse::shell_html("Pi Roam")),
+                    .unwrap_or_else(|| RoamHttpResponse::shell_html("Ultron Roam")),
             );
         }
         None
@@ -794,7 +783,6 @@ impl HttpRouter {
 
 fn is_spa_fallback_path(path: &str) -> bool {
     !path.starts_with(BASE_PREFIX)
-        && !path.starts_with(OLD_BASE_PREFIX)
         && !path.starts_with("/_chord/")
         && !path.starts_with("/assets/")
         && !path.starts_with("/icons/")

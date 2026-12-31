@@ -1,5 +1,5 @@
 //! Authenticated HTTP routes for SSH machine configuration, alias parsing, host-key approval,
-//! connection lifecycle, and remote stat/bootstrap status under `/_pi-roam/ssh/*` and `/_p4/ssh/*`.
+//! connection lifecycle, and remote stat/bootstrap status under `/_ultron-roam/ssh/*`.
 
 use super::manager::SshMachineManager;
 use super::types::{SshError, SshHost, SshKeyRef};
@@ -16,14 +16,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub const SSH_ALIASES_PATH: &str = "/_pi-roam/ssh/aliases";
-pub const SSH_HOSTS_PATH: &str = "/_pi-roam/ssh/hosts";
-pub const SSH_PROBE_PATH: &str = "/_pi-roam/ssh/probe";
-pub const SSH_APPROVE_PATH: &str = "/_pi-roam/ssh/approve";
-pub const SSH_CONNECT_PATH: &str = "/_pi-roam/ssh/connect";
-pub const SSH_DISCONNECT_PATH: &str = "/_pi-roam/ssh/disconnect";
-pub const SSH_RECONNECT_PATH: &str = "/_pi-roam/ssh/reconnect";
-pub const SSH_STAT_PATH: &str = "/_pi-roam/ssh/stat";
+pub const SSH_ALIASES_PATH: &str = "/_ultron-roam/ssh/aliases";
+pub const SSH_HOSTS_PATH: &str = "/_ultron-roam/ssh/hosts";
+pub const SSH_PROBE_PATH: &str = "/_ultron-roam/ssh/probe";
+pub const SSH_APPROVE_PATH: &str = "/_ultron-roam/ssh/approve";
+pub const SSH_CONNECT_PATH: &str = "/_ultron-roam/ssh/connect";
+pub const SSH_DISCONNECT_PATH: &str = "/_ultron-roam/ssh/disconnect";
+pub const SSH_RECONNECT_PATH: &str = "/_ultron-roam/ssh/reconnect";
+pub const SSH_STAT_PATH: &str = "/_ultron-roam/ssh/stat";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,7 +135,7 @@ where
     })
 }
 
-/// Registers `/_pi-roam/ssh/*` routes (and automatic `/_p4/ssh/*` mirrors) on `router`.
+/// Registers `/_ultron-roam/ssh/*` routes on `router`.
 pub fn register_ssh_routes(
     router: &HttpRouter,
     identity: Arc<IdentityStore>,

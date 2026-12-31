@@ -88,7 +88,6 @@ impl Default for RedirectAllowlist {
     fn default() -> Self {
         let mut allowed_paths = BTreeSet::new();
         allowed_paths.insert(crate::oauth::OAUTH_CALLBACK_PATH.to_owned());
-        allowed_paths.insert("/_p4/oauth/callback".to_owned());
         Self {
             allowed_paths,
             extra_exact_uris: BTreeSet::new(),

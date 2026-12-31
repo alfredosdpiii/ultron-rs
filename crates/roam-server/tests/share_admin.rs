@@ -232,7 +232,7 @@ async fn share_http_access_elevation_private_cutoff_revoke_and_p4_mirror() {
     let (s, p4_share) = http_call(
         port,
         "GET",
-        "/_p4/share/state?objectId=child-roadmap",
+        "/_ultron-roam/share/state?objectId=child-roadmap",
         Some(&alice_tok),
         None,
     )
@@ -469,7 +469,7 @@ async fn share_dialogs_duplicate_name_archive_confirm_offers_invites_and_request
     )
     .await;
     assert_eq!(inv_status, 200);
-    assert!(inv_val["url"].as_str().unwrap().contains("/_pi-roam/redeem#token="));
+    assert!(inv_val["url"].as_str().unwrap().contains("/_ultron-roam/redeem#token="));
 
     server.shutdown().await;
 }

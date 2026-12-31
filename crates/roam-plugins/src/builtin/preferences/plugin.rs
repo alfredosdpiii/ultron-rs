@@ -56,10 +56,10 @@ impl BuiltInServerRuntimeFacet for PreferencesServerFacet {
                     "plugin": "pi.preferences",
                     "version": env!("CARGO_PKG_VERSION"),
                     "routes": [
-                        "GET /_pi-roam/preferences",
-                        "PUT /_pi-roam/preferences",
-                        "DELETE /_pi-roam/preferences",
-                        "POST /_pi-roam/preferences/migrate",
+                        "GET /_ultron-roam/preferences",
+                        "PUT /_ultron-roam/preferences",
+                        "DELETE /_ultron-roam/preferences",
+                        "POST /_ultron-roam/preferences/migrate",
                     ],
                 }))
             },
@@ -67,10 +67,10 @@ impl BuiltInServerRuntimeFacet for PreferencesServerFacet {
         Ok(Offers {
             contracts: vec![cap],
             routes: vec![
-                "GET /_pi-roam/preferences".to_owned(),
-                "PUT /_pi-roam/preferences".to_owned(),
-                "DELETE /_pi-roam/preferences".to_owned(),
-                "POST /_pi-roam/preferences/migrate".to_owned(),
+                "GET /_ultron-roam/preferences".to_owned(),
+                "PUT /_ultron-roam/preferences".to_owned(),
+                "DELETE /_ultron-roam/preferences".to_owned(),
+                "POST /_ultron-roam/preferences/migrate".to_owned(),
             ],
             registries: vec!["preferences".to_owned(), "settings-sections".to_owned()],
         })

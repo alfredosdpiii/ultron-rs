@@ -33,7 +33,7 @@ pub fn no_role() -> RoleAnswer {
     }
 }
 
-/// Two-pass role walk matching Pi Roam `d5c6ac06` `role-at.ts`.
+/// Two-pass role walk matching Ultron Roam `d5c6ac06` `role-at.ts`.
 ///
 /// Pass 1 walks all the way to Pi passing `None` and `Private`; an elevation counts as Admin
 /// in Pass 1 only and grants zero plugin extras. Pass 2 stops at the first `Private` step.

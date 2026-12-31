@@ -7,7 +7,7 @@ use roam_server::doc_index::{
     PROMPT_PREVIEW_TOOL, PROMPT_TEMPLATE_EXPAND_PATH, PluginDocSource, PromptDocsService, register_doc_tools,
     register_prompt_docs_routes,
 };
-use roam_server::http::{BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, ParsedHttpRequest, RoamHttpResponse};
+use roam_server::http::{HttpRouter, ParsedHttpRequest, RoamHttpResponse};
 use roam_server::identity::{IdentityStore, wall_now_ms};
 use roam_server::origin::{HostPolicy, SharedHostPolicy, SignInLinks};
 use roam_server::prompt_sources::{
@@ -667,16 +667,19 @@ fn live_real_surface_http_e2e_edit_agents_template_and_named_section() {
     assert_eq!(v3["cacheHit"], true);
     assert_eq!(v3["fingerprint"], v2["fingerprint"]);
 
-    let p4_expand = format!(
-        "{OLD_BASE_PREFIX}{}",
-        PROMPT_TEMPLATE_EXPAND_PATH.strip_prefix(BASE_PREFIX).expect("prefix")
-    );
     let expand_body = serde_json::to_vec(&json!({
         "request": req,
         "input": "/review PR-35 thorough"
     }))
     .expect("expand body");
-    let exp_res = send_http(&router, "POST", &p4_expand, None, auth_headers.clone(), expand_body);
+    let exp_res = send_http(
+        &router,
+        "POST",
+        PROMPT_TEMPLATE_EXPAND_PATH,
+        None,
+        auth_headers.clone(),
+        expand_body,
+    );
     assert_eq!(exp_res.status, 200);
     let exp_val: Value = serde_json::from_slice(&exp_res.body).expect("exp json");
     assert_eq!(exp_val["matched"], true);
@@ -690,28 +693,24 @@ fn live_real_surface_http_e2e_edit_agents_template_and_named_section() {
             .as_array()
             .expect("docs")
             .iter()
-            .any(|d| d["id"] == "pi:pi-roam")
+            .any(|d| d["id"] == "ultron:ultron-roam")
     );
 
     let outline_res = send_http(
         &router,
         "GET",
         DOCS_OUTLINE_PATH,
-        Some("doc=pi:pi-roam"),
+        Some("doc=ultron:ultron-roam"),
         auth_headers.clone(),
         Vec::new(),
     );
     assert_eq!(outline_res.status, 200);
 
-    let p4_section = format!(
-        "{OLD_BASE_PREFIX}{}",
-        DOCS_SECTION_PATH.strip_prefix(BASE_PREFIX).expect("prefix")
-    );
     let sec_res = send_http(
         &router,
         "GET",
-        &p4_section,
-        Some("doc=pi:pi-roam&section=Architecture"),
+        DOCS_SECTION_PATH,
+        Some("doc=ultron:ultron-roam&section=Architecture"),
         auth_headers.clone(),
         Vec::new(),
     );

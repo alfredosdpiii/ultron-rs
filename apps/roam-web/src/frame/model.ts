@@ -172,7 +172,7 @@ export function matchFrameRoute(path: string): FrameRouteMatch {
 }
 
 const TOKEN_STORAGE_KEY = "roam.bearer.token";
-const REDEEM_TOKEN_STORAGE_KEY = "pi.roam.token";
+const REDEEM_TOKEN_STORAGE_KEY = "ultron.roam.token";
 
 type TokenGlobal = {
 	__ROAM_BEARER_TOKEN__?: string;

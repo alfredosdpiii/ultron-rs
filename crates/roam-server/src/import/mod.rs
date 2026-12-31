@@ -25,7 +25,7 @@ pub use types::{
 
 use std::path::Path;
 
-/// Entry point for migrating a Pi Roam data directory into v1 format with atomic activation
+/// Entry point for migrating a Ultron Roam data directory into v1 format with atomic activation
 /// and `<target>.pre-reset-<time>` retention.
 pub fn migrate_data_dir(target_dir: &Path, options: &MigrateOptions) -> Result<RoamMigrationReport, MigrateError> {
     execute_migration(target_dir, options)

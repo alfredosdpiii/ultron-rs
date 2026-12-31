@@ -57,7 +57,7 @@ function applySnapshot(revision, state, summary) {
 }
 
 async function refreshWebBundle(genNum) {
-  const res = await fetch("/_pi-roam/plugins/__PID__/web.js?gen=" + genNum, { cache: "no-store" });
+  const res = await fetch("/_ultron-roam/plugins/__PID__/web.js?gen=" + genNum, { cache: "no-store" });
   if (res.ok) {
     const text = await res.text();
     main.dataset.webHash = String(text.length);
@@ -67,7 +67,7 @@ async function refreshWebBundle(genNum) {
 
 async function pollGeneration() {
   try {
-    const res = await fetch("/_pi-roam/control/generation", { cache: "no-store" });
+    const res = await fetch("/_ultron-roam/control/generation", { cache: "no-store" });
     if (!res.ok) return;
     const ev = await res.json();
     if (ev.serverPid) {
@@ -85,7 +85,7 @@ async function pollGeneration() {
   }
 }
 
-fetch("/_pi-roam/plugins/__PID__/state", { cache: "no-store" })
+fetch("/_ultron-roam/plugins/__PID__/state", { cache: "no-store" })
   .then((r) => r.json())
   .then((d) => applySnapshot(d.revision, d.state));
 refreshWebBundle(1).catch((err) => console.debug("initial web bundle", err));
@@ -93,7 +93,7 @@ pollGeneration().catch((err) => console.debug("initial generation poll", err));
 setInterval(() => { pollGeneration().catch((err) => console.debug("generation poll", err)); }, 600);
 
 document.querySelector('[data-testid="action-btn"]').addEventListener("click", async () => {
-  const res = await fetch("/_pi-roam/plugins/__PID__/action/__ACTION__", {
+  const res = await fetch("/_ultron-roam/plugins/__PID__/action/__ACTION__", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ delta: 1 })
@@ -104,7 +104,7 @@ document.querySelector('[data-testid="action-btn"]').addEventListener("click", a
 
 document.querySelector('[data-testid="offer-btn"]').addEventListener("click", async () => {
   const count = Number(countEl.textContent || "0");
-  const res = await fetch("/_pi-roam/plugins/__PID__/offer/__OFFER__", {
+  const res = await fetch("/_ultron-roam/plugins/__PID__/offer/__OFFER__", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ count })
@@ -124,7 +124,7 @@ pub async fn mount_third_party_routes(router: &HttpRouter, host: Arc<ThirdPartyN
     let _ = router.register_async_route(
         "pi.js-host",
         "GET",
-        "/_pi-roam/plugins/third-party",
+        "/_ultron-roam/plugins/third-party",
         Arc::new(move |_req| {
             let h = Arc::clone(&host_list);
             Box::pin(async move {
@@ -159,7 +159,7 @@ fn register_state_route(router: &HttpRouter, host: Arc<ThirdPartyNodeHost>, owne
     let _ = router.register_async_route(
         owner.to_owned(),
         "GET",
-        &format!("/_pi-roam/plugins/{plugin_id}/state"),
+        &format!("/_ultron-roam/plugins/{plugin_id}/state"),
         Arc::new(move |_req| {
             let h = Arc::clone(&host);
             let p = pid.clone();
@@ -182,7 +182,7 @@ fn register_web_route(router: &HttpRouter, host: Arc<ThirdPartyNodeHost>, owner:
     let _ = router.register_async_route(
         owner.to_owned(),
         "GET",
-        &format!("/_pi-roam/plugins/{plugin_id}/web.js"),
+        &format!("/_ultron-roam/plugins/{plugin_id}/web.js"),
         Arc::new(move |_req| {
             let h = Arc::clone(&host);
             let p = pid.clone();
@@ -203,7 +203,7 @@ fn register_view_route(router: &HttpRouter, owner: &str, plugin: &LoadedThirdPar
     let _ = router.register_route(
         owner.to_owned(),
         "GET",
-        &format!("/_pi-roam/plugins/{}/view", plugin.plugin_id),
+        &format!("/_ultron-roam/plugins/{}/view", plugin.plugin_id),
         Arc::new(move |_req| {
             RoamHttpResponse::new(200, view_html.as_bytes().to_vec())
                 .with_header("Content-Type", "text/html; charset=utf-8")
@@ -226,7 +226,7 @@ fn register_invoke_route(
     let _ = router.register_async_route(
         owner.to_owned(),
         "POST",
-        &format!("/_pi-roam/plugins/{plugin_id}/{segment}/{name}"),
+        &format!("/_ultron-roam/plugins/{plugin_id}/{segment}/{name}"),
         Arc::new(move |req| {
             let payload: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
             let h = Arc::clone(&host);

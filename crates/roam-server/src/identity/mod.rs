@@ -43,7 +43,7 @@ pub const DEFAULT_INVITE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const TOKEN_PROTOCOL_PREFIX: &str = "pi.token.";
 
 /// Query parameter carrying a short-lived URL navigation/media token.
-pub const URL_TOKEN_PARAM: &str = "pi-roam-token";
+pub const URL_TOKEN_PARAM: &str = "ultron-roam-token";
 
 /// Random bearer token byte length (256 bits).
 pub const TOKEN_RANDOM_BYTES: usize = 32;
@@ -104,7 +104,7 @@ pub fn extract_ws_subprotocol_token(protocol_headers: &[String]) -> Option<Strin
         .map(str::to_owned)
 }
 
-/// Strips `#token=...`, `?token=...`, `&token=...`, `pi-roam-token=...`, `Bearer ...`, and
+/// Strips `#token=...`, `?token=...`, `&token=...`, `ultron-roam-token=...`, `Bearer ...`, and
 /// `pi.token.<tok>` from URLs, referrers, history strings, and log lines so secrets never leak.
 pub fn scrub_secret_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -127,7 +127,7 @@ pub fn scrub_secret_tokens(input: &str) -> String {
     out
 }
 
-/// Scrubs any `#token=...` fragment or `?token=...` / `?pi-roam-token=...` query parameter from a URL.
+/// Scrubs any `#token=...` fragment or `?token=...` / `?ultron-roam-token=...` query parameter from a URL.
 pub fn scrub_url_for_history(url: &str) -> String {
     let (before_hash, hash_part) = match url.split_once('#') {
         Some((pre, frag)) => (pre, Some(frag)),
@@ -144,7 +144,7 @@ pub fn scrub_url_for_history(url: &str) -> String {
             .split('&')
             .filter(|pair| {
                 let key = pair.split('=').next().unwrap_or("");
-                !matches!(key, "token" | "pi-roam-token")
+                !matches!(key, "token" | "ultron-roam-token")
             })
             .filter(|pair| !pair.is_empty())
             .collect();
@@ -158,7 +158,7 @@ pub fn scrub_url_for_history(url: &str) -> String {
             .split('&')
             .filter(|pair| {
                 let key = pair.split('=').next().unwrap_or("");
-                !matches!(key, "token" | "pi-roam-token")
+                !matches!(key, "token" | "ultron-roam-token")
             })
             .filter(|pair| !pair.is_empty())
             .collect();
@@ -172,7 +172,7 @@ pub fn scrub_url_for_history(url: &str) -> String {
 
 fn match_secret_marker(slice: &str) -> Option<usize> {
     const MARKERS: [&str; 6] = [
-        "pi-roam-token=",
+        "ultron-roam-token=",
         "pi.token.",
         "Bearer ",
         "#token=",

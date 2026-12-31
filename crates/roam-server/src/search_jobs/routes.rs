@@ -8,12 +8,12 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const SEARCH_QUERY_PATH: &str = "/_pi-roam/search/query";
-pub const SEARCH_STATUS_PATH: &str = "/_pi-roam/search/status";
-pub const SEARCH_REPAIR_PATH: &str = "/_pi-roam/search/repair";
-pub const SEARCH_REBUILD_PATH: &str = "/_pi-roam/search/rebuild";
-pub const CONTEXT_SEARCH_PATH: &str = "/_pi-roam/context/search";
-pub const CONTEXT_READ_PATH: &str = "/_pi-roam/context/read";
+pub const SEARCH_QUERY_PATH: &str = "/_ultron-roam/search/query";
+pub const SEARCH_STATUS_PATH: &str = "/_ultron-roam/search/status";
+pub const SEARCH_REPAIR_PATH: &str = "/_ultron-roam/search/repair";
+pub const SEARCH_REBUILD_PATH: &str = "/_ultron-roam/search/rebuild";
+pub const CONTEXT_SEARCH_PATH: &str = "/_ultron-roam/context/search";
+pub const CONTEXT_READ_PATH: &str = "/_ultron-roam/context/read";
 
 type EndpointFn =
     fn(&SearchJobsService, AuthSession, &AdmittedHttpRequest) -> Result<RoamHttpResponse, SearchServiceError>;
@@ -31,8 +31,8 @@ const CONTEXT_ROUTES: &[(&str, &str, EndpointFn)] = &[
     ("POST", CONTEXT_READ_PATH, ep_context_read),
 ];
 
-/// Registers authenticated `/_pi-roam/search/*` and `/_pi-roam/context/*` routes, automatically
-/// mirrored under `/_p4/search/*` and `/_p4/context/*` via `HttpRouter::register_base_routes`.
+/// Registers authenticated `/_ultron-roam/search/*` and `/_ultron-roam/context/*` routes, automatically
+/// via `HttpRouter::register_base_routes`.
 pub fn register_search_context_routes(router: &HttpRouter, service: Arc<SearchJobsService>) {
     mount_table(router, "pi.search", SEARCH_ROUTES, &service);
     mount_table(router, "pi.context", CONTEXT_ROUTES, &service);

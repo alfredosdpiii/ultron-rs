@@ -233,7 +233,7 @@ fn widget_route_stateful_fuzzer_64_seeds_19200_ops() {
                     let reports = vec![WidgetErrorReport {
                         kind: WidgetErrorKind::Uncaught,
                         text: format!(
-                            "Err at http://127.0.0.1:8799/_pi-roam/widgets/frame/{widget_id}/{latest}/{fake_token}:1:1"
+                            "Err at http://127.0.0.1:8799/_ultron-roam/widgets/frame/{widget_id}/{latest}/{fake_token}:1:1"
                         ),
                     }];
                     let res = svc.record_errors(&widget_id, latest, principal, &reports, now_ms);

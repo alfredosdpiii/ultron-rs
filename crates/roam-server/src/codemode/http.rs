@@ -1,9 +1,7 @@
-//! Authenticated HTTP routes (`/_pi-roam/harness/codemode/*`, mirrored under `/_p4/harness/codemode/*`).
+//! Authenticated HTTP routes (`/_ultron-roam/harness/codemode/*`.
 
 use super::{RoamCodemodeRuntime, register_codemode_tools};
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
 use crate::things_admin::ShareRole;
@@ -15,10 +13,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const CODEMODE_EXECUTE_PATH: &str = "/_pi-roam/harness/codemode/execute";
-pub const CODEMODE_DISCOVER_PATH: &str = "/_pi-roam/harness/codemode/discover";
-pub const CODEMODE_CATALOG_PATH: &str = "/_pi-roam/harness/codemode/catalog";
-pub const CODEMODE_CANCEL_PATH: &str = "/_pi-roam/harness/codemode/cancel";
+pub const CODEMODE_EXECUTE_PATH: &str = "/_ultron-roam/harness/codemode/execute";
+pub const CODEMODE_DISCOVER_PATH: &str = "/_ultron-roam/harness/codemode/discover";
+pub const CODEMODE_CATALOG_PATH: &str = "/_ultron-roam/harness/codemode/catalog";
+pub const CODEMODE_CANCEL_PATH: &str = "/_ultron-roam/harness/codemode/cancel";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,17 +187,11 @@ impl CodemodeHttpDeps {
 
 fn register_mirrored(router: &HttpRouter, method: &str, primary_path: &str, handler: AsyncRouteHandler) {
     let _primary = router
-        .register_async_route("pi.harness", method, primary_path, Arc::clone(&handler))
+        .register_async_route("pi.harness", method, primary_path, handler)
         .is_ok();
-    if let Some(rest) = primary_path.strip_prefix(BASE_PREFIX) {
-        let compat_path = format!("{OLD_BASE_PREFIX}{rest}");
-        let _compat = router
-            .register_async_route("pi.harness", method, &compat_path, handler)
-            .is_ok();
-    }
 }
 
-/// Mounts authenticated `/_pi-roam/harness/codemode/*` and `/_p4/harness/codemode/*` HTTP routes.
+/// Mounts authenticated `/_ultron-roam/harness/codemode/*` HTTP routes.
 pub fn mount_codemode_routes(
     router: &HttpRouter,
     harness: Arc<ThingHarness>,

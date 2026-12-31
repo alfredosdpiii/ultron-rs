@@ -578,7 +578,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, start_body) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/login/start",
+        "/_ultron-roam/radius/login/start",
         Some(&owner_token),
         Some(&json!({
             "gatewayUrl": twin.origin,
@@ -592,7 +592,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, cb_body) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/login/callback",
+        "/_ultron-roam/radius/login/callback",
         Some(&owner_token),
         Some(&json!({
             "nonce": nonce,
@@ -635,7 +635,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, alloc) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/machine/allocate",
+        "/_ultron-roam/radius/services/machine/allocate",
         Some(&owner_token),
         Some(&json!({ "context": ctx, "machineId": "m-live-1", "name": "Live Twin Box" })),
     )
@@ -646,7 +646,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, model_resp) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/models/call",
+        "/_ultron-roam/radius/services/models/call",
         Some(&owner_token),
         Some(&json!({
             "context": ctx,
@@ -663,11 +663,11 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     assert_eq!(model_resp["result"]["sessionId"], "sess-live-e2e");
     assert_eq!(model_resp["result"]["costMicros"], 0);
 
-    // 2. MCP tool call through /_p4 mirror route -> live gateway twin.
+    // 2. MCP tool call through /_ultron-roam mirror route -> live gateway twin.
     let (st, mcp_resp) = http_json(
         port,
         "POST",
-        "/_p4/radius/services/mcp/call",
+        "/_ultron-roam/radius/services/mcp/call",
         Some(&owner_token),
         Some(&json!({
             "context": ctx,
@@ -686,7 +686,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, write_resp) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/files/op",
+        "/_ultron-roam/radius/services/files/op",
         Some(&owner_token),
         Some(&json!({
             "context": ctx,
@@ -698,7 +698,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, read_resp) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/files/op",
+        "/_ultron-roam/radius/services/files/op",
         Some(&owner_token),
         Some(&json!({
             "context": ctx,
@@ -713,7 +713,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, term1) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/terminals/reconnect",
+        "/_ultron-roam/radius/services/terminals/reconnect",
         Some(&owner_token),
         Some(&json!({ "context": ctx, "terminalId": "t-live-1", "command": "sh" })),
     )
@@ -723,7 +723,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, term2) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/terminals/reconnect",
+        "/_ultron-roam/radius/services/terminals/reconnect",
         Some(&owner_token),
         Some(&json!({ "context": ctx, "terminalId": "t-live-1" })),
     )
@@ -735,7 +735,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, fwd_resp) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/services/forwards/open",
+        "/_ultron-roam/radius/services/forwards/open",
         Some(&owner_token),
         Some(&json!({
             "context": ctx,
@@ -752,7 +752,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let (st, billing_resp) = http_json(
         port,
         "GET",
-        "/_pi-roam/radius/services/billing",
+        "/_ultron-roam/radius/services/billing",
         Some(&owner_token),
         None,
     )
@@ -776,7 +776,7 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     assert!(server.radius().services().is_stream_active(&active_stream.stream_id));
 
     twin.revoked.store(true, Ordering::SeqCst);
-    let (st, logout_resp) = http_json(port, "POST", "/_pi-roam/radius/logout", Some(&owner_token), None).await;
+    let (st, logout_resp) = http_json(port, "POST", "/_ultron-roam/radius/logout", Some(&owner_token), None).await;
     assert_eq!(st, 200, "logout: {logout_resp}");
 
     // All active streams, terminals, forwards, and leases must be torn down immediately.
@@ -790,23 +790,23 @@ async fn radius_services_live_no_charge_gateway_twin_e2e() {
     let calls_before = twin.call_count.load(Ordering::SeqCst);
     for (path, body) in [
         (
-            "/_pi-roam/radius/services/models/call",
+            "/_ultron-roam/radius/services/models/call",
             json!({ "context": ctx, "request": { "modelId": "radius/gpt-5.4-mini", "prompt": "blocked", "maxTokens": 8 } }),
         ),
         (
-            "/_pi-roam/radius/services/mcp/call",
+            "/_ultron-roam/radius/services/mcp/call",
             json!({ "context": ctx, "request": { "serverId": "radius", "toolName": "radius_echo", "arguments": {} } }),
         ),
         (
-            "/_pi-roam/radius/services/files/op",
+            "/_ultron-roam/radius/services/files/op",
             json!({ "context": ctx, "op": { "op": "list", "path": "/" } }),
         ),
         (
-            "/_pi-roam/radius/services/terminals/reconnect",
+            "/_ultron-roam/radius/services/terminals/reconnect",
             json!({ "context": ctx, "terminalId": "t-live-1" }),
         ),
         (
-            "/_pi-roam/radius/services/forwards/open",
+            "/_ultron-roam/radius/services/forwards/open",
             json!({ "context": ctx, "targetPort": 3001, "visibility": "private" }),
         ),
     ] {

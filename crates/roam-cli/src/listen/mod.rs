@@ -94,7 +94,7 @@ pub fn reverse_proxy_checklist(host: &str, port: u16, public_hosts: &[String]) -
         ProxyChecklistItem {
             id: "tls_termination",
             satisfied: true,
-            detail: "Terminate HTTPS/TLS at the reverse proxy or tunnel; Pi Roam serves plaintext HTTP/1.1 behind it and renders https:// links for public hosts."
+            detail: "Terminate HTTPS/TLS at the reverse proxy or tunnel; Ultron Roam serves plaintext HTTP/1.1 behind it and renders https:// links for public hosts."
                 .to_owned(),
         },
         ProxyChecklistItem {

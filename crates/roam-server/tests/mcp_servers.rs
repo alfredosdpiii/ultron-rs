@@ -834,7 +834,12 @@ async fn mcp_routes_wired_into_booted_server() {
 
     assert!(server.mcp().list_servers().is_empty());
 
-    for path in [MCP_SERVERS_PATH, "/_p4/mcp/servers", MCP_TOOLS_PATH, "/_p4/mcp/tools"] {
+    for path in [
+        MCP_SERVERS_PATH,
+        "/_ultron-roam/mcp/servers",
+        MCP_TOOLS_PATH,
+        "/_ultron-roam/mcp/tools",
+    ] {
         let (status, _) = send_http_json(addr, "GET", path, None, None).await;
         assert_eq!(status, 401, "unauthenticated GET {path} must return 401");
     }
@@ -843,7 +848,7 @@ async fn mcp_routes_wired_into_booted_server() {
         MCP_REFRESH_PATH,
         MCP_CALL_PATH,
         MCP_REVOKE_PATH,
-        "/_p4/mcp/revoke",
+        "/_ultron-roam/mcp/revoke",
     ] {
         let (status, _) = send_http_json(addr, "POST", path, None, Some(&json!({}))).await;
         assert_eq!(status, 401, "unauthenticated POST {path} must return 401");
@@ -861,15 +866,18 @@ async fn mcp_routes_wired_into_booted_server() {
     assert_eq!(ok_primary, 200, "authenticated GET {MCP_SERVERS_PATH} must return 200");
     assert_eq!(body_primary["servers"], json!([]));
 
-    let (ok_compat, body_compat) = send_http_json(addr, "GET", "/_p4/mcp/servers", Some(&token), None).await;
-    assert_eq!(ok_compat, 200, "authenticated GET /_p4/mcp/servers must return 200");
+    let (ok_compat, body_compat) = send_http_json(addr, "GET", "/_ultron-roam/mcp/servers", Some(&token), None).await;
+    assert_eq!(
+        ok_compat, 200,
+        "authenticated GET /_ultron-roam/mcp/servers must return 200"
+    );
     assert_eq!(body_compat["servers"], json!([]));
 
     let (ok_tools, body_tools) = send_http_json(addr, "GET", MCP_TOOLS_PATH, Some(&token), None).await;
     assert_eq!(ok_tools, 200);
     assert_eq!(body_tools["tools"], json!([]));
 
-    let (ok_tools_p4, _) = send_http_json(addr, "GET", "/_p4/mcp/tools", Some(&token), None).await;
+    let (ok_tools_p4, _) = send_http_json(addr, "GET", "/_ultron-roam/mcp/tools", Some(&token), None).await;
     assert_eq!(ok_tools_p4, 200);
 
     server.shutdown().await;

@@ -129,10 +129,10 @@ impl BuiltInServerRuntimeFacet for ControlServerFacet {
         Ok(Offers {
             contracts: caps,
             routes: vec![
-                "/_pi-roam/control/status".to_owned(),
-                "/_pi-roam/control/generation".to_owned(),
-                "/_pi-roam/control/apply".to_owned(),
-                "/_pi-roam/control/restart".to_owned(),
+                "/_ultron-roam/control/status".to_owned(),
+                "/_ultron-roam/control/generation".to_owned(),
+                "/_ultron-roam/control/apply".to_owned(),
+                "/_ultron-roam/control/restart".to_owned(),
             ],
             registries: vec!["control".to_owned()],
         })

@@ -1,12 +1,10 @@
-//! Authenticated `/_pi-roam/tools/*` HTTP routes mirrored under `/_p4/tools/*`.
+//! Authenticated `/_ultron-roam/tools/*` HTTP routes.
 
 use super::{
     BashToolInput, CodingToolsDispatcher, EditToolInput, ReadToolInput, ToolDispatchError, WriteToolInput,
     coding_tool_codemode_declarations, coding_tool_definitions,
 };
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
 use serde::Deserialize;
@@ -15,12 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::watch;
 
-pub const TOOLS_DECLARATIONS_PATH: &str = "/_pi-roam/tools/declarations";
-pub const TOOLS_READ_PATH: &str = "/_pi-roam/tools/read";
-pub const TOOLS_WRITE_PATH: &str = "/_pi-roam/tools/write";
-pub const TOOLS_EDIT_PATH: &str = "/_pi-roam/tools/edit";
-pub const TOOLS_BASH_PATH: &str = "/_pi-roam/tools/bash";
-pub const TOOLS_CANCEL_PATH: &str = "/_pi-roam/tools/cancel";
+pub const TOOLS_DECLARATIONS_PATH: &str = "/_ultron-roam/tools/declarations";
+pub const TOOLS_READ_PATH: &str = "/_ultron-roam/tools/read";
+pub const TOOLS_WRITE_PATH: &str = "/_ultron-roam/tools/write";
+pub const TOOLS_EDIT_PATH: &str = "/_ultron-roam/tools/edit";
+pub const TOOLS_BASH_PATH: &str = "/_ultron-roam/tools/bash";
+pub const TOOLS_CANCEL_PATH: &str = "/_ultron-roam/tools/cancel";
 
 static HTTP_CALL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -225,7 +223,7 @@ impl ToolsHttpDeps {
     }
 }
 
-/// Mounts authenticated `/_pi-roam/tools/*` routes mirrored under `/_p4/tools/*`.
+/// Mounts authenticated `/_ultron-roam/tools/*` routes.
 pub fn mount_coding_tool_routes(
     router: &HttpRouter,
     runtime: Arc<CodingToolsDispatcher>,
@@ -277,14 +275,8 @@ pub fn mount_coding_tool_routes(
 
 fn register_mirrored_tool_route(router: &HttpRouter, method: &str, primary_path: &str, handler: AsyncRouteHandler) {
     let _primary = router
-        .register_async_route("pi.tools", method, primary_path, Arc::clone(&handler))
+        .register_async_route("pi.tools", method, primary_path, handler)
         .is_ok();
-    if let Some(rest) = primary_path.strip_prefix(BASE_PREFIX) {
-        let compat_path = format!("{OLD_BASE_PREFIX}{rest}");
-        let _compat = router
-            .register_async_route("pi.tools", method, &compat_path, handler)
-            .is_ok();
-    }
 }
 
 fn next_call_id() -> String {

@@ -33,30 +33,6 @@
       ],
       "@ultron/roam/v1/testing/register": [
         "./src/v1/testing-register.ts"
-      ],
-      "@earendil-works/pi-roam/v1": [
-        "./src/v1/index.ts"
-      ],
-      "@earendil-works/pi-roam/v1/server": [
-        "./src/v1/server.ts"
-      ],
-      "@earendil-works/pi-roam/v1/worker": [
-        "./src/v1/worker.ts"
-      ],
-      "@earendil-works/pi-roam/v1/web": [
-        "./src/v1/web.ts"
-      ],
-      "@earendil-works/pi-roam/v1/web/kit": [
-        "./src/v1/web-kit.ts"
-      ],
-      "@earendil-works/pi-roam/v1/testing": [
-        "./src/v1/testing.ts"
-      ],
-      "@earendil-works/pi-roam/v1/testing/component": [
-        "./src/v1/testing-component.ts"
-      ],
-      "@earendil-works/pi-roam/v1/testing/register": [
-        "./src/v1/testing-register.ts"
       ]
     }
   },

@@ -596,7 +596,7 @@ async fn agent_broker_live_http_auth_and_two_session_e2e() {
 
     let (unauth_status, _) = http_json(port, "GET", AGENT_NETWORK_STATUS_PATH, None, None).await;
     assert_eq!(unauth_status, 401);
-    let (compat_unauth, _) = http_json(port, "GET", "/_p4/agent-network/status", None, None).await;
+    let (compat_unauth, _) = http_json(port, "GET", "/_ultron-roam/agent-network/status", None, None).await;
     assert_eq!(compat_unauth, 401);
 
     let now = wall_now_ms();
@@ -610,7 +610,7 @@ async fn agent_broker_live_http_auth_and_two_session_e2e() {
         .expect("issue sign-in");
     let token = issued.token;
 
-    let (st_ok, st_body) = http_json(port, "GET", "/_p4/agent-network/status", Some(&token), None).await;
+    let (st_ok, st_body) = http_json(port, "GET", "/_ultron-roam/agent-network/status", Some(&token), None).await;
     assert_eq!(st_ok, 200);
     assert_eq!(st_body["ok"], json!(true));
 

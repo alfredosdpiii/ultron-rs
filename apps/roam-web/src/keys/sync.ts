@@ -33,10 +33,10 @@ export function readAndScrubBearerToken(): string | null {
 	const href = globalThis.location?.href;
 	if (href) {
 		const url = new URL(href);
-		const fromQuery = url.searchParams.get("pi-roam-token");
+		const fromQuery = url.searchParams.get("ultron-roam-token");
 		if (fromQuery) {
 			globalThis.sessionStorage?.setItem(BEARER_STORAGE_KEY, fromQuery);
-			url.searchParams.delete("pi-roam-token");
+			url.searchParams.delete("ultron-roam-token");
 			globalThis.history?.replaceState(null, "", url.pathname + url.search + url.hash);
 			return fromQuery;
 		}
@@ -45,7 +45,7 @@ export function readAndScrubBearerToken(): string | null {
 		globalThis.sessionStorage?.getItem(BEARER_STORAGE_KEY) ??
 		globalThis.localStorage?.getItem(BEARER_STORAGE_KEY) ??
 		globalThis.sessionStorage?.getItem("roam.bearer.token") ??
-		globalThis.localStorage?.getItem("pi.roam.token") ??
+		globalThis.localStorage?.getItem("ultron.roam.token") ??
 		null
 	);
 }
@@ -117,7 +117,7 @@ export class PreferencesSyncClient {
 
 	async loadPreferences(): Promise<SyncSaveResult<readonly PreferenceRecordDto[]>> {
 		if (!this.token) return { ok: false, status: 401, error: "not signed in" };
-		const res = await this.fetchImpl("/_pi-roam/preferences", {
+		const res = await this.fetchImpl("/_ultron-roam/preferences", {
 			headers: this.authHeaders(),
 			cache: "no-store",
 		});
@@ -133,7 +133,7 @@ export class PreferencesSyncClient {
 		expectedRevision?: number,
 	): Promise<SyncSaveResult<PreferenceRecordDto>> {
 		if (!this.token) return { ok: false, status: 401, error: "not signed in" };
-		const res = await this.fetchImpl("/_pi-roam/preferences", {
+		const res = await this.fetchImpl("/_ultron-roam/preferences", {
 			method: "PUT",
 			headers: this.authHeaders(true),
 			body: JSON.stringify({ namespace, key, value, expectedRevision }),
@@ -153,7 +153,7 @@ export class PreferencesSyncClient {
 
 	async loadBindings(): Promise<SyncSaveResult<BindingsSnapshot>> {
 		if (!this.token) return { ok: false, status: 401, error: "not signed in" };
-		const res = await this.fetchImpl("/_pi-roam/commands/bindings", {
+		const res = await this.fetchImpl("/_ultron-roam/commands/bindings", {
 			headers: this.authHeaders(),
 			cache: "no-store",
 		});
@@ -167,7 +167,7 @@ export class PreferencesSyncClient {
 		expectedRevision?: number,
 	): Promise<SyncSaveResult<{ personalRevision: number; personal: KeybindingsLayerMap }>> {
 		if (!this.token) return { ok: false, status: 401, error: "not signed in" };
-		const res = await this.fetchImpl("/_pi-roam/commands/bindings", {
+		const res = await this.fetchImpl("/_ultron-roam/commands/bindings", {
 			method: "PUT",
 			headers: this.authHeaders(true),
 			body: JSON.stringify({ changes, expectedRevision }),
@@ -179,7 +179,7 @@ export class PreferencesSyncClient {
 			current: number;
 		}>(res);
 		if (res.status === 409 && typeof body.current === "number") {
-			const retry = await this.fetchImpl("/_pi-roam/commands/bindings", {
+			const retry = await this.fetchImpl("/_ultron-roam/commands/bindings", {
 				method: "PUT",
 				headers: this.authHeaders(true),
 				body: JSON.stringify({ changes, expectedRevision: body.current }),
@@ -214,7 +214,7 @@ export class PreferencesSyncClient {
 		expectedRevision?: number,
 	): Promise<SyncSaveResult<{ keybindingsJsonRevision: number; keybindingsJson: KeybindingsLayerMap }>> {
 		if (!this.token) return { ok: false, status: 401, error: "not signed in" };
-		const res = await this.fetchImpl("/_pi-roam/commands/keybindings-json", {
+		const res = await this.fetchImpl("/_ultron-roam/commands/keybindings-json", {
 			method: "PUT",
 			headers: this.authHeaders(true),
 			body: JSON.stringify({ raw, expectedRevision }),
@@ -245,7 +245,7 @@ export class PreferencesSyncClient {
 
 	async resetBindings(commandId?: string): Promise<SyncSaveResult<{ reset: boolean }>> {
 		if (!this.token) return { ok: false, status: 401, error: "not signed in" };
-		const res = await this.fetchImpl("/_pi-roam/commands/reset", {
+		const res = await this.fetchImpl("/_ultron-roam/commands/reset", {
 			method: "POST",
 			headers: this.authHeaders(true),
 			body: JSON.stringify({ commandId: commandId ?? null }),

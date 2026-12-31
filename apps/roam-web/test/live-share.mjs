@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -66,7 +66,7 @@ function extractTokenFromUrl(url) {
 }
 
 async function redeemToken(baseUrl, token, extra = {}) {
-	const res = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const res = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
@@ -153,7 +153,7 @@ async function verifyShareViewport(browser, baseUrl, ownerToken, viewport, label
 	assert.ok(partNote?.includes("CONFIDENTIAL-ROADMAP-SECRET-42"), `${label}: participant should see child before cutoff`);
 	assert.equal(await partPage.locator('[data-testid="share-admin-controls"]').count(), 0);
 
-	const directBefore = await fetch(`${baseUrl}/_pi-roam/share/state?objectId=child-roadmap`, {
+	const directBefore = await fetch(`${baseUrl}/_ultron-roam/share/state?objectId=child-roadmap`, {
 		headers: { Authorization: `Bearer ${partToken}` },
 	});
 	assert.equal(directBefore.status, 200);
@@ -186,7 +186,7 @@ async function verifyShareViewport(browser, baseUrl, ownerToken, viewport, label
 		`${label}: stale private detail leaked on back navigation after private cutoff`,
 	);
 
-	const directAfterCutoff = await fetch(`${baseUrl}/_pi-roam/share/state?objectId=child-roadmap`, {
+	const directAfterCutoff = await fetch(`${baseUrl}/_ultron-roam/share/state?objectId=child-roadmap`, {
 		headers: { Authorization: `Bearer ${partToken}` },
 	});
 	assert.equal(directAfterCutoff.status, 403, `${label}: direct HTTP must agree (403) after private cutoff`);
@@ -206,7 +206,7 @@ async function verifyShareViewport(browser, baseUrl, ownerToken, viewport, label
 
 	await partPage.goto(`${baseUrl}/share/root-workspace`, { waitUntil: "domcontentloaded" });
 	await partPage.waitForSelector('[data-testid="share-access-denied"]');
-	const directAfterRevoke = await fetch(`${baseUrl}/_pi-roam/share/state?objectId=root-workspace`, {
+	const directAfterRevoke = await fetch(`${baseUrl}/_ultron-roam/share/state?objectId=root-workspace`, {
 		headers: { Authorization: `Bearer ${partToken}` },
 	});
 	assert.equal(directAfterRevoke.status, 403, `${label}: direct HTTP must agree (403) after revoke`);
@@ -217,7 +217,7 @@ async function verifyShareViewport(browser, baseUrl, ownerToken, viewport, label
 }
 
 async function runSettingsPerfBenchmark(browser, baseUrl, ownerToken, samples = 32) {
-	const seedRes = await fetch(`${baseUrl}/_pi-roam/things-admin/seed-bench`, {
+	const seedRes = await fetch(`${baseUrl}/_ultron-roam/things-admin/seed-bench`, {
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",

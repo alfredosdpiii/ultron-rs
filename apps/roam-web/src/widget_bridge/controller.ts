@@ -127,7 +127,7 @@ export class WidgetFrameController {
 
 	private async closeRemoteFrame(): Promise<void> {
 		try {
-			await fetch(`/_pi-roam/widgets/frames/${this.encodedId()}`, {
+			await fetch(`/_ultron-roam/widgets/frames/${this.encodedId()}`, {
 				method: "POST",
 				keepalive: true,
 				headers: this.headers(),
@@ -154,7 +154,7 @@ export class WidgetFrameController {
 
 	private async boot(): Promise<void> {
 		try {
-			const tokenRes = await fetchWidgetJson<LoadTokenResponse>("/_pi-roam/widgets/load-token", {
+			const tokenRes = await fetchWidgetJson<LoadTokenResponse>("/_ultron-roam/widgets/load-token", {
 				method: "POST",
 				headers: this.headers(),
 				body: JSON.stringify({
@@ -165,7 +165,7 @@ export class WidgetFrameController {
 				}),
 			});
 			if (!this.alive) return;
-			await fetchWidgetJson(`/_pi-roam/widgets/frames/${this.encodedId()}`, {
+			await fetchWidgetJson(`/_ultron-roam/widgets/frames/${this.encodedId()}`, {
 				method: "POST",
 				headers: this.headers(),
 				body: JSON.stringify({
@@ -193,11 +193,11 @@ export class WidgetFrameController {
 		try {
 			const id = this.encodedId();
 			const [stateRes, presRes] = await Promise.all([
-				fetchWidgetJson<WidgetState>(`/_pi-roam/widgets/state/${id}`, {
+				fetchWidgetJson<WidgetState>(`/_ultron-roam/widgets/state/${id}`, {
 					headers: { "x-roam-principal": this.config.principal },
 				}),
 				fetchWidgetJson<{ readonly people: readonly Omit<PresentPerson, "me">[] }>(
-					`/_pi-roam/widgets/presence/${id}`,
+					`/_ultron-roam/widgets/presence/${id}`,
 					{ headers: { "x-roam-principal": this.config.principal } },
 				),
 			]);
@@ -224,7 +224,7 @@ export class WidgetFrameController {
 	private async pollAsks(): Promise<void> {
 		try {
 			const res = await fetchWidgetJson<{ readonly asks: readonly { readonly id: string; readonly code: string }[] }>(
-				`/_pi-roam/widgets/run/${this.encodedId()}`,
+				`/_ultron-roam/widgets/run/${this.encodedId()}`,
 				{
 					method: "POST",
 					headers: this.headers(),
@@ -280,7 +280,7 @@ export class WidgetFrameController {
 
 	private async applyStateChange(id: string, ops: readonly StateDeltaOp[]): Promise<void> {
 		try {
-			const updated = await fetchWidgetJson<WidgetState>(`/_pi-roam/widgets/state/${this.encodedId()}`, {
+			const updated = await fetchWidgetJson<WidgetState>(`/_ultron-roam/widgets/state/${this.encodedId()}`, {
 				method: "POST",
 				headers: this.headers(),
 				body: JSON.stringify({ ops, principal: this.config.principal }),
@@ -305,7 +305,7 @@ export class WidgetFrameController {
 	private async pushPresence(json: string): Promise<void> {
 		try {
 			const res = await fetchWidgetJson<{ readonly people: readonly Omit<PresentPerson, "me">[] }>(
-				`/_pi-roam/widgets/presence/${this.encodedId()}`,
+				`/_ultron-roam/widgets/presence/${this.encodedId()}`,
 				{
 					method: "POST",
 					headers: this.headers(),
@@ -333,7 +333,7 @@ export class WidgetFrameController {
 			return;
 		}
 		try {
-			await fetchWidgetJson(`/_pi-roam/widgets/send/${this.encodedId()}`, {
+			await fetchWidgetJson(`/_ultron-roam/widgets/send/${this.encodedId()}`, {
 				method: "POST",
 				headers: this.headers(),
 				body: JSON.stringify({ id, frameId: this.frameId, principal: this.config.principal, json }),
@@ -355,7 +355,7 @@ export class WidgetFrameController {
 
 	private async reportError(report: ErrorReport): Promise<void> {
 		try {
-			await fetchWidgetJson(`/_pi-roam/widgets/errors/${this.encodedId()}`, {
+			await fetchWidgetJson(`/_ultron-roam/widgets/errors/${this.encodedId()}`, {
 				method: "POST",
 				headers: this.headers(),
 				body: JSON.stringify({
@@ -376,7 +376,7 @@ export class WidgetFrameController {
 			settle(answer);
 		}
 		try {
-			await fetchWidgetJson(`/_pi-roam/widgets/run/${this.encodedId()}`, {
+			await fetchWidgetJson(`/_ultron-roam/widgets/run/${this.encodedId()}`, {
 				method: "POST",
 				headers: this.headers(),
 				body: JSON.stringify({

@@ -1,4 +1,4 @@
-//! WebSocket subscription handler for `/_pi-roam/sessions/:id/ws` and `/_p4/sessions/:id/ws`.
+//! WebSocket subscription handler for `/_ultron-roam/sessions/:id/ws`.
 
 use super::manager::SessionWorkspaceManager;
 use super::types::{SESSION_WS_SUBPROTOCOL, SessionAccessAction, SessionRecord, SessionWsEvent};
@@ -16,9 +16,7 @@ use websocket::{Message, MessageDecoder, accept_key, encode_message};
 const WS_PROTO_HDR: &str = "sec-websocket-protocol";
 
 pub fn extract_session_ws_id(path: &str) -> Option<&str> {
-    let rest = path
-        .strip_prefix("/_pi-roam/sessions/")
-        .or_else(|| path.strip_prefix("/_p4/sessions/"))?;
+    let rest = path.strip_prefix("/_ultron-roam/sessions/")?;
     let id = rest.strip_suffix("/ws")?;
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }

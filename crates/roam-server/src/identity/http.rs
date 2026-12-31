@@ -1,4 +1,4 @@
-//! Token-only HTTP auth routes wired under `/_pi-roam/` (and mirrored under `/_p4/`).
+//! Token-only HTTP auth routes wired under `/_ultron-roam/`.
 //! Zero cookies: `Set-Cookie` is never emitted on any auth endpoint.
 
 use crate::http::router::{
@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const REDEEM_PATH: &str = "/_pi-roam/redeem";
-pub const SIGN_OUT_PATH: &str = "/_pi-roam/sign-out";
-pub const INVITES_PATH: &str = "/_pi-roam/invites";
-pub const PEOPLE_UPDATE_PATH: &str = "/_pi-roam/people/update";
+pub const REDEEM_PATH: &str = "/_ultron-roam/redeem";
+pub const SIGN_OUT_PATH: &str = "/_ultron-roam/sign-out";
+pub const INVITES_PATH: &str = "/_ultron-roam/invites";
+pub const PEOPLE_UPDATE_PATH: &str = "/_ultron-roam/people/update";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +74,7 @@ pub fn extract_bearer_header(headers: &[(String, String)]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Extracts `pi-roam-token` from a raw query string (without leading `?`).
+/// Extracts `ultron-roam-token` from a raw query string (without leading `?`).
 pub fn extract_url_token_query(query: Option<&str>) -> Option<String> {
     let q = query?;
     for pair in q.split('&') {
@@ -88,7 +88,7 @@ pub fn extract_url_token_query(query: Option<&str>) -> Option<String> {
     None
 }
 
-/// Authenticates an HTTP request via `Authorization: Bearer` or `?pi-roam-token=`.
+/// Authenticates an HTTP request via `Authorization: Bearer` or `?ultron-roam-token=`.
 pub fn authenticate_http_request(
     store: &IdentityStore,
     req: &AdmittedHttpRequest,
@@ -103,7 +103,7 @@ pub fn authenticate_http_request(
     Err(IdentityError::InvalidToken)
 }
 
-/// Registers `/_pi-roam/{signed-in,redeem,sign-out,invites,people/update}` and their `/_p4/` mirrors.
+/// Registers `/_ultron-roam/{signed-in,redeem,sign-out,invites,people/update}`.
 pub fn register_identity_routes(
     router: &HttpRouter,
     store: Arc<IdentityStore>,
@@ -327,19 +327,15 @@ fn handle_update_person(store: &IdentityStore, req: &AdmittedHttpRequest) -> Roa
     }
 }
 
-fn handle_redeem_page(req: &AdmittedHttpRequest) -> RoamHttpResponse {
-    let post_path = if req.path.starts_with("/_p4/") {
-        "/_p4/redeem"
-    } else {
-        REDEEM_PATH
-    };
+fn handle_redeem_page(_req: &AdmittedHttpRequest) -> RoamHttpResponse {
+    let post_path = REDEEM_PATH;
     let html = format!(
         r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
-<title>Pi Roam Sign-In</title>
+<title>Ultron Roam Sign-In</title>
 </head>
 <body>
 <main id="status">Signing in...</main>
@@ -350,7 +346,7 @@ fn handle_redeem_page(req: &AdmittedHttpRequest) -> RoamHttpResponse {
     const h = new URLSearchParams(window.location.hash.slice(1)).get('token');
     if (h) return h;
     const q = new URLSearchParams(window.location.search);
-    return q.get('token') || q.get('pi-roam-token') || '';
+    return q.get('token') || q.get('ultron-roam-token') || '';
   }}
   const token = extractToken();
   // Immediately scrub any token from URL bar and browser history.
@@ -374,9 +370,9 @@ fn handle_redeem_page(req: &AdmittedHttpRequest) -> RoamHttpResponse {
     return;
   }}
   const data = await res.json();
-  window.localStorage.setItem('pi.roam.token', data.token);
-  window.localStorage.setItem('pi.roam.signInId', data.signInId);
-  window.localStorage.setItem('pi.roam.role', data.role);
+  window.localStorage.setItem('ultron.roam.token', data.token);
+  window.localStorage.setItem('ultron.roam.signInId', data.signInId);
+  window.localStorage.setItem('ultron.roam.role', data.role);
   const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(wsProto + '//' + window.location.host + '/chord', ['pi.chord.v6', 'pi.token.' + data.token]);
   window.__roamWs = ws;

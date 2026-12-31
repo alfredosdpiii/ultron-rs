@@ -122,7 +122,7 @@ async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
 
 export function fetchHarnessState(sessionId: string, token?: string | null): Promise<HarnessStateResponse> {
 	return requestJson<HarnessStateResponse>(
-		`/_pi-roam/harness/state?sessionId=${encodeURIComponent(sessionId)}`,
+		`/_ultron-roam/harness/state?sessionId=${encodeURIComponent(sessionId)}`,
 		{ method: "GET", headers: authHeaders(token) },
 	);
 }
@@ -135,7 +135,7 @@ export function startHarnessTurn(params: {
 	readonly asyncMode?: boolean;
 	readonly token?: string | null;
 }): Promise<{ readonly ok: true; readonly snapshot?: TurnTranscriptSnapshot; readonly accepted?: boolean }> {
-	return requestJson("/_pi-roam/harness/turn", {
+	return requestJson("/_ultron-roam/harness/turn", {
 		method: "POST",
 		headers: authHeaders(params.token),
 		body: JSON.stringify({
@@ -153,7 +153,7 @@ export function cancelHarnessTurn(params: {
 	readonly reason?: string;
 	readonly token?: string | null;
 }): Promise<{ readonly ok: true; readonly cancelledTurnId: string | null; readonly snapshot: TurnTranscriptSnapshot }> {
-	return requestJson("/_pi-roam/harness/cancel", {
+	return requestJson("/_ultron-roam/harness/cancel", {
 		method: "POST",
 		headers: authHeaders(params.token),
 		body: JSON.stringify({
@@ -169,7 +169,7 @@ export function enqueueHarnessInput(params: {
 	readonly text: string;
 	readonly token?: string | null;
 }): Promise<{ readonly ok: true; readonly item: QueuedTurnInput; readonly snapshot: TurnTranscriptSnapshot }> {
-	return requestJson("/_pi-roam/harness/queue", {
+	return requestJson("/_ultron-roam/harness/queue", {
 		method: "POST",
 		headers: authHeaders(params.token),
 		body: JSON.stringify({
@@ -185,7 +185,7 @@ export function compactHarness(params: {
 	readonly summary: string;
 	readonly token?: string | null;
 }): Promise<{ readonly ok: true; readonly marker: CompactionMarker; readonly snapshot: TurnTranscriptSnapshot }> {
-	return requestJson("/_pi-roam/harness/compact", {
+	return requestJson("/_ultron-roam/harness/compact", {
 		method: "POST",
 		headers: authHeaders(params.token),
 		body: JSON.stringify({
@@ -204,7 +204,7 @@ export function restartHarnessWorker(params: {
 	readonly recoveredAmbiguousCalls: readonly string[];
 	readonly snapshot: TurnTranscriptSnapshot;
 }> {
-	return requestJson("/_pi-roam/harness/restart-worker", {
+	return requestJson("/_ultron-roam/harness/restart-worker", {
 		method: "POST",
 		headers: authHeaders(params.token),
 		body: JSON.stringify({ sessionId: params.sessionId }),
@@ -218,7 +218,7 @@ export function connectHarnessWs(
 	onStatus?: (status: "connecting" | "connected" | "closed") => void,
 ): () => void {
 	const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-	const wsUrl = `${proto}//${window.location.host}/_pi-roam/harness/ws?sessionId=${encodeURIComponent(sessionId)}`;
+	const wsUrl = `${proto}//${window.location.host}/_ultron-roam/harness/ws?sessionId=${encodeURIComponent(sessionId)}`;
 	const protocols = token ? ["pi.harness.v1", `pi.token.${token}`] : ["pi.harness.v1"];
 	onStatus?.("connecting");
 	const ws = new WebSocket(wsUrl, protocols);

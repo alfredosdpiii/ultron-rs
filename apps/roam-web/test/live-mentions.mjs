@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -68,7 +68,7 @@ function scopeHeaders(scope) {
 }
 
 async function seedSameNamedPeople(baseUrl, scope) {
-	const res = await fetch(`${baseUrl}/_pi-roam/mentions/sources/register`, {
+	const res = await fetch(`${baseUrl}/_ultron-roam/mentions/sources/register`, {
 		method: "POST",
 		headers: { ...scopeHeaders(scope), "Content-Type": "application/json" },
 		body: JSON.stringify({
@@ -131,7 +131,7 @@ async function verifyMentionsViewport(browser, baseUrl, filesRoot, viewport, lab
 	await page.waitForSelector(`[data-testid="mention-chip"][data-mention-id="${fileName}"]`);
 
 	// Revoke file access via PR-31 grant revocation before sending.
-	const revokeRes = await fetch(`${baseUrl}/_pi-roam/files/grants/revoke`, {
+	const revokeRes = await fetch(`${baseUrl}/_ultron-roam/files/grants/revoke`, {
 		method: "POST",
 		headers: { ...scopeHeaders(scope), "Content-Type": "application/json" },
 		body: JSON.stringify({ workLeaseId: scope.workLeaseId }),
@@ -184,7 +184,7 @@ async function runTenThousandCandidatesBenchmark(browser, baseUrl, samples = 32)
 				expansionBody: `Item ${idx}`,
 			});
 		}
-		const res = await fetch(`${baseUrl}/_pi-roam/mentions/sources/register`, {
+		const res = await fetch(`${baseUrl}/_ultron-roam/mentions/sources/register`, {
 			method: "POST",
 			headers: { ...scopeHeaders(scope), "Content-Type": "application/json" },
 			body: JSON.stringify({ candidates }),

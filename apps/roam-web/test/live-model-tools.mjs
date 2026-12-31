@@ -103,7 +103,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -235,7 +235,7 @@ try {
 		encoding: "utf8",
 	});
 	const ownerLinkToken = extractTokenFromUrl(JSON.parse(loginOut).url);
-	const redeemed = await apiJson(baseUrl, "POST", "/_pi-roam/redeem", null, {
+	const redeemed = await apiJson(baseUrl, "POST", "/_ultron-roam/redeem", null, {
 		token: ownerLinkToken,
 		label: "live-model-tools-e2e",
 		kind: "owner",
@@ -243,7 +243,7 @@ try {
 	assert.equal(redeemed.status, 200, `redeem failed: ${JSON.stringify(redeemed)}`);
 	const ownerToken = redeemed.data.token;
 
-	const regImg = await apiJson(baseUrl, "POST", "/_pi-roam/model-calls/models", ownerToken, {
+	const regImg = await apiJson(baseUrl, "POST", "/_ultron-roam/model-calls/models", ownerToken, {
 		modelId: "fixture-image-1m",
 		providerId: "local-fixture",
 		displayName: "Fixture Image 1MiB",
@@ -256,7 +256,7 @@ try {
 	});
 	assert.equal(regImg.status, 200);
 
-	const regCls = await apiJson(baseUrl, "POST", "/_pi-roam/model-calls/models", ownerToken, {
+	const regCls = await apiJson(baseUrl, "POST", "/_ultron-roam/model-calls/models", ownerToken, {
 		modelId: "fixture-classifier",
 		providerId: "local-fixture",
 		displayName: "Fixture Classifier",
@@ -340,12 +340,12 @@ try {
 		const labelText = await page.textContent('[data-testid="classify-label"]');
 		assert.equal(labelText, "high");
 
-		const toggleImg = await apiJson(baseUrl, "POST", "/_pi-roam/model-calls/models/toggle", ownerToken, {
+		const toggleImg = await apiJson(baseUrl, "POST", "/_ultron-roam/model-calls/models/toggle", ownerToken, {
 			modelId: "fixture-image-1m",
 			enabled: false,
 		});
 		assert.equal(toggleImg.status, 200);
-		const toggleCls = await apiJson(baseUrl, "POST", "/_pi-roam/model-calls/models/toggle", ownerToken, {
+		const toggleCls = await apiJson(baseUrl, "POST", "/_ultron-roam/model-calls/models/toggle", ownerToken, {
 			modelId: "fixture-classifier",
 			enabled: false,
 		});

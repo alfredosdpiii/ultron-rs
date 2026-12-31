@@ -1,30 +1,28 @@
 //! Authenticated HTTP routes for inter-agent messaging under
-//! `/_pi-roam/agent-network/*` mirrored under `/_p4/agent-network/*`.
+//! `/_ultron-roam/agent-network/*`.
 
 use super::manager::AgentBrokerManager;
 use super::types::{
     AgentBrokerError, LeaveNetworkRequest, RegisterSessionRequest, ReplyMessageRequest, SendMessageRequest,
     StopAgentRequest, UpdateInboxRequest,
 };
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-pub const AGENT_NETWORK_REGISTER_PATH: &str = "/_pi-roam/agent-network/register";
-pub const AGENT_NETWORK_LEAVE_PATH: &str = "/_pi-roam/agent-network/leave";
-pub const AGENT_NETWORK_PEERS_PATH: &str = "/_pi-roam/agent-network/peers";
-pub const AGENT_NETWORK_INBOX_PATH: &str = "/_pi-roam/agent-network/inbox";
-pub const AGENT_NETWORK_MESSAGE_PATH: &str = "/_pi-roam/agent-network/message";
-pub const AGENT_NETWORK_ASK_PATH: &str = "/_pi-roam/agent-network/ask";
-pub const AGENT_NETWORK_REPLY_PATH: &str = "/_pi-roam/agent-network/reply";
-pub const AGENT_NETWORK_STOP_PATH: &str = "/_pi-roam/agent-network/stop";
-pub const AGENT_NETWORK_MESSAGES_PATH: &str = "/_pi-roam/agent-network/messages";
-pub const AGENT_NETWORK_STATUS_PATH: &str = "/_pi-roam/agent-network/status";
+pub const AGENT_NETWORK_REGISTER_PATH: &str = "/_ultron-roam/agent-network/register";
+pub const AGENT_NETWORK_LEAVE_PATH: &str = "/_ultron-roam/agent-network/leave";
+pub const AGENT_NETWORK_PEERS_PATH: &str = "/_ultron-roam/agent-network/peers";
+pub const AGENT_NETWORK_INBOX_PATH: &str = "/_ultron-roam/agent-network/inbox";
+pub const AGENT_NETWORK_MESSAGE_PATH: &str = "/_ultron-roam/agent-network/message";
+pub const AGENT_NETWORK_ASK_PATH: &str = "/_ultron-roam/agent-network/ask";
+pub const AGENT_NETWORK_REPLY_PATH: &str = "/_ultron-roam/agent-network/reply";
+pub const AGENT_NETWORK_STOP_PATH: &str = "/_ultron-roam/agent-network/stop";
+pub const AGENT_NETWORK_MESSAGES_PATH: &str = "/_ultron-roam/agent-network/messages";
+pub const AGENT_NETWORK_STATUS_PATH: &str = "/_ultron-roam/agent-network/status";
 
 fn json_error(status: u16, code: &str, message: &str) -> RoamHttpResponse {
     let body = serde_json::to_vec(&json!({ "ok": false, "error": code, "message": message }))
@@ -63,11 +61,7 @@ fn query_param(query: Option<&str>, key: &str) -> Option<String> {
 }
 
 fn register_mirrored(router: &HttpRouter, method: &str, primary_path: &str, handler: AsyncRouteHandler) {
-    let _primary = router.register_async_route("pi.agent-to-agent", method, primary_path, Arc::clone(&handler));
-    if let Some(suffix) = primary_path.strip_prefix(BASE_PREFIX) {
-        let compat_path = format!("{OLD_BASE_PREFIX}{suffix}");
-        let _compat = router.register_async_route("pi.agent-to-agent", method, &compat_path, handler);
-    }
+    let _primary = router.register_async_route("pi.agent-to-agent", method, primary_path, handler);
 }
 
 fn wrap<F, Fut>(mgr: &Arc<AgentBrokerManager>, id: &Arc<IdentityStore>, f: F) -> AsyncRouteHandler

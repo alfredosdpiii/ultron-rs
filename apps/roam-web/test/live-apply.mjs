@@ -56,7 +56,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -93,7 +93,7 @@ async function runWarmBenchmark(webPath, originalWeb, instanceDir, baseUrl, expe
 		const parsed = runCliJson(["apply", "--dir", instanceDir, "--json"], env, `bench apply ${i}`);
 		assert.equal(parsed.status, "live_reload");
 		assert.equal(parsed.serverPid, expectedPid);
-		const webRes = await fetch(`${baseUrl}/_pi-roam/plugins/acme.live/web.js?gen=${parsed.generationNum}`);
+		const webRes = await fetch(`${baseUrl}/_ultron-roam/plugins/acme.live/web.js?gen=${parsed.generationNum}`);
 		assert.equal(webRes.status, 200);
 		assert.ok((await webRes.text()).includes(marker));
 		timingsMs.push(performance.now() - t0);
@@ -154,7 +154,7 @@ try {
 	const pageErrors = [];
 	page.on("pageerror", (err) => pageErrors.push(String(err)));
 
-	await page.goto(`${baseUrl}/_pi-roam/plugins/acme.live/view`, { waitUntil: "domcontentloaded" });
+	await page.goto(`${baseUrl}/_ultron-roam/plugins/acme.live/view`, { waitUntil: "domcontentloaded" });
 	await page.waitForFunction(() => document.querySelector("main")?.dataset.generation === "1");
 	await page.waitForFunction(
 		(expectedPid) => document.querySelector("main")?.dataset.serverPid === String(expectedPid),
@@ -183,7 +183,7 @@ try {
 	writeFileSync(webPath, "export const BROKEN = (((;\n");
 	const brokenApply = runCli(["apply", "--dir", instanceDir, "--json"], sharedEnv);
 	assert.notEqual(brokenApply.status, 0, "broken code apply must fail");
-	const statusAfterBroken = await (await fetch(`${baseUrl}/_pi-roam/control/status`)).json();
+	const statusAfterBroken = await (await fetch(`${baseUrl}/_ultron-roam/control/status`)).json();
 	assert.equal(statusAfterBroken.generationId, "gen_2");
 	assert.equal(statusAfterBroken.serverPid, initialPid);
 

@@ -52,9 +52,9 @@ fn parse_login_args_supports_link_selector_and_json() {
 #[test]
 fn terminal_qr_roundtrip_decodes_exact_payload_across_versions() {
     let urls = [
-        "http://127.0.0.1:4123/_pi-roam/redeem#token=abc123",
-        "https://my-machine.example.com/_pi-roam/redeem#token=abcdefghijklmnopqrstuvwxyz0123456789_-ABCDEF",
-        "https://long-subdomain.example.org:8443/_pi-roam/redeem#token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "http://127.0.0.1:4123/_ultron-roam/redeem#token=abc123",
+        "https://my-machine.example.com/_ultron-roam/redeem#token=abcdefghijklmnopqrstuvwxyz0123456789_-ABCDEF",
+        "https://long-subdomain.example.org:8443/_ultron-roam/redeem#token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     ];
     for url in urls {
         let lines = render_terminal_qr(url, 120)
@@ -147,7 +147,7 @@ async fn login_link_cli_mints_qr_matching_url_and_redeems_against_live_server() 
     let body = json!({ "token": token }).to_string();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
     let req = format!(
-        "POST /_pi-roam/redeem HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /_ultron-roam/redeem HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(req.as_bytes()).await.expect("write");

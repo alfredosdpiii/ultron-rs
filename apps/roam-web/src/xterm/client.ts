@@ -128,7 +128,7 @@ export function buildTerminalWsUrl(
 		cols: String(cols),
 		rows: String(rows),
 	});
-	return `${wsBase}/_pi-roam/terminals/ws?${params.toString()}`;
+	return `${wsBase}/_ultron-roam/terminals/ws?${params.toString()}`;
 }
 
 declare global {
@@ -142,7 +142,7 @@ export function readBearerToken(): string {
 	return (
 		window.__ROAM_BEARER_TOKEN__ ||
 		window.sessionStorage.getItem("roam.bearer.token") ||
-		window.localStorage.getItem("pi.roam.token") ||
+		window.localStorage.getItem("ultron.roam.token") ||
 		""
 	);
 }
@@ -165,7 +165,7 @@ async function apiJson<T>(url: string, init: RequestInit): Promise<T> {
 }
 
 export async function listTerminals(baseUrl = ""): Promise<readonly TerminalHandleDto[]> {
-	const data = await apiJson<{ terminals: TerminalHandleDto[] }>(`${baseUrl}/_pi-roam/terminals`, { method: "GET" });
+	const data = await apiJson<{ terminals: TerminalHandleDto[] }>(`${baseUrl}/_ultron-roam/terminals`, { method: "GET" });
 	return data.terminals;
 }
 
@@ -180,7 +180,7 @@ export async function openTerminal(
 	},
 	baseUrl = "",
 ): Promise<TerminalHandleDto> {
-	const data = await apiJson<{ terminal: TerminalHandleDto }>(`${baseUrl}/_pi-roam/terminals`, {
+	const data = await apiJson<{ terminal: TerminalHandleDto }>(`${baseUrl}/_ultron-roam/terminals`, {
 		method: "POST",
 		body: JSON.stringify(req),
 	});
@@ -192,7 +192,7 @@ export async function issueAttachTicket(
 	writable = true,
 	baseUrl = "",
 ): Promise<AttachTicketDto> {
-	const data = await apiJson<{ ticket: AttachTicketDto }>(`${baseUrl}/_pi-roam/terminals/ticket`, {
+	const data = await apiJson<{ ticket: AttachTicketDto }>(`${baseUrl}/_ultron-roam/terminals/ticket`, {
 		method: "POST",
 		body: JSON.stringify({ id: terminalId, writable }),
 	});
@@ -200,7 +200,7 @@ export async function issueAttachTicket(
 }
 
 export async function closeTerminal(terminalId: string, baseUrl = ""): Promise<TerminalHandleDto> {
-	const data = await apiJson<{ terminal: TerminalHandleDto }>(`${baseUrl}/_pi-roam/terminals/close`, {
+	const data = await apiJson<{ terminal: TerminalHandleDto }>(`${baseUrl}/_ultron-roam/terminals/close`, {
 		method: "POST",
 		body: JSON.stringify({ id: terminalId }),
 	});

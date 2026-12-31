@@ -56,10 +56,10 @@ impl BuiltInServerRuntimeFacet for CommandsServerFacet {
                     "plugin": "pi.commands",
                     "version": env!("CARGO_PKG_VERSION"),
                     "routes": [
-                        "GET /_pi-roam/commands/bindings",
-                        "PUT /_pi-roam/commands/bindings",
-                        "PUT /_pi-roam/commands/keybindings-json",
-                        "POST /_pi-roam/commands/reset",
+                        "GET /_ultron-roam/commands/bindings",
+                        "PUT /_ultron-roam/commands/bindings",
+                        "PUT /_ultron-roam/commands/keybindings-json",
+                        "POST /_ultron-roam/commands/reset",
                     ],
                 }))
             },
@@ -67,10 +67,10 @@ impl BuiltInServerRuntimeFacet for CommandsServerFacet {
         Ok(Offers {
             contracts: vec![cap],
             routes: vec![
-                "GET /_pi-roam/commands/bindings".to_owned(),
-                "PUT /_pi-roam/commands/bindings".to_owned(),
-                "PUT /_pi-roam/commands/keybindings-json".to_owned(),
-                "POST /_pi-roam/commands/reset".to_owned(),
+                "GET /_ultron-roam/commands/bindings".to_owned(),
+                "PUT /_ultron-roam/commands/bindings".to_owned(),
+                "PUT /_ultron-roam/commands/keybindings-json".to_owned(),
+                "POST /_ultron-roam/commands/reset".to_owned(),
             ],
             registries: vec!["commands".to_owned(), "keybindings".to_owned()],
         })

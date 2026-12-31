@@ -190,7 +190,7 @@ impl StdioMcpClient {
                 json!({
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": { "name": "pi-roam", "version": env!("CARGO_PKG_VERSION") }
+                    "clientInfo": { "name": "ultron-roam", "version": env!("CARGO_PKG_VERSION") }
                 }),
                 timeout,
                 cancel_rx,

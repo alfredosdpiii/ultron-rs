@@ -56,7 +56,7 @@ function readBootParams(): BootParams {
 	const params = new URLSearchParams(window.location.search);
 	const stored =
 		(typeof sessionStorage !== "undefined" ? sessionStorage.getItem("roam.bearer.token") : null) ??
-		(typeof localStorage !== "undefined" ? localStorage.getItem("pi.roam.token") : null) ??
+		(typeof localStorage !== "undefined" ? localStorage.getItem("ultron.roam.token") : null) ??
 		(typeof localStorage !== "undefined" ? localStorage.getItem("roam_bearer_token") : null) ??
 		"";
 	return {
@@ -100,9 +100,9 @@ async function fetchReviewSnapshot(
 	const headers = buildAuthHeaders(boot.token);
 	const diffQs = buildQuery({ repo: boot.repo, rev });
 	const [stack, diffData, commentsData] = await Promise.all([
-		fetchJsonOrThrow<RepoStack>(`/_pi-roam/vcs/stack${buildQuery({ repo: boot.repo, remote: boot.remote })}`, headers, "stack"),
-		fetchJsonOrThrow<{ readonly files: readonly FileDiff[] }>(`/_pi-roam/vcs/diff${diffQs}`, headers, "diff"),
-		fetchJsonOrThrow<{ readonly comments: readonly ReviewComment[] }>(`/_pi-roam/vcs/comments${diffQs}`, headers, "comments"),
+		fetchJsonOrThrow<RepoStack>(`/_ultron-roam/vcs/stack${buildQuery({ repo: boot.repo, remote: boot.remote })}`, headers, "stack"),
+		fetchJsonOrThrow<{ readonly files: readonly FileDiff[] }>(`/_ultron-roam/vcs/diff${diffQs}`, headers, "diff"),
+		fetchJsonOrThrow<{ readonly comments: readonly ReviewComment[] }>(`/_ultron-roam/vcs/comments${diffQs}`, headers, "comments"),
 	]);
 	return { stack, files: diffData.files, comments: commentsData.comments };
 }
@@ -382,7 +382,7 @@ export function DiffStackView(): ReactNode {
 
 	const submitComment = async (): Promise<void> => {
 		if (!activeFile || !draftTarget || !draftBody.trim()) return;
-		const res = await fetch("/_pi-roam/vcs/comments", {
+		const res = await fetch("/_ultron-roam/vcs/comments", {
 			method: "POST",
 			headers: buildAuthHeaders(boot.token),
 			body: JSON.stringify({
@@ -408,7 +408,7 @@ export function DiffStackView(): ReactNode {
 	const handoffReview = async (): Promise<void> => {
 		if (comments.length === 0) return;
 		const ids = comments.map((c) => c.id);
-		const res = await fetch("/_pi-roam/vcs/comments/handoff", {
+		const res = await fetch("/_ultron-roam/vcs/comments/handoff", {
 			method: "POST",
 			headers: buildAuthHeaders(boot.token),
 			body: JSON.stringify({

@@ -240,7 +240,7 @@ async fn codemode_http_routes_primary_and_p4_compat_authenticated() {
     assert_eq!(disc_status, 200);
     assert_eq!(disc_json["search"]["matches"][0]["name"], json!("pi__things__echo"));
 
-    let compat_exec_path = CODEMODE_EXECUTE_PATH.replace("/_pi-roam/", "/_p4/");
+    let compat_exec_path = CODEMODE_EXECUTE_PATH.to_owned();
     let exec_body = serde_json::to_vec(&json!({
         "sessionId": "http-s1",
         "source": "const r = await api('thingTools').echo({ message: 'via-p4' }); return r.echoed;"

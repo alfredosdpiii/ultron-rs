@@ -1,4 +1,4 @@
-//! Authenticated HTTP and WebSocket routes (`/_pi-roam/harness/*`, mirrored under `/_p4/harness/*`)
+//! Authenticated HTTP and WebSocket routes (`/_ultron-roam/harness/*`
 //! for `TurnDriver` and `ThingHarness`.
 
 use super::driver::{ImageInput, StartTurnInput, ThingHarness};
@@ -6,9 +6,7 @@ use super::provider::HttpSseProvider;
 use super::tools::{SessionAccessContext, ToolDispatcher};
 use super::types::{QueuedInputKind, TurnDeadline, TurnError};
 use crate::http::parser::ParsedHttpRequest;
-use crate::http::router::{
-    AdmittedHttpRequest, AsyncRouteHandler, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse, write_response,
-};
+use crate::http::router::{AdmittedHttpRequest, AsyncRouteHandler, HttpRouter, RoamHttpResponse, write_response};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, extract_ws_subprotocol_token, wall_now_ms};
 use crate::things_admin::ShareRole;
@@ -20,14 +18,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use websocket::{Message, MessageDecoder, accept_key, encode_message};
 
-pub const HARNESS_STATE_PATH: &str = "/_pi-roam/harness/state";
-pub const HARNESS_TURN_PATH: &str = "/_pi-roam/harness/turn";
-pub const HARNESS_CANCEL_PATH: &str = "/_pi-roam/harness/cancel";
-pub const HARNESS_QUEUE_PATH: &str = "/_pi-roam/harness/queue";
-pub const HARNESS_COMPACT_PATH: &str = "/_pi-roam/harness/compact";
-pub const HARNESS_RESTART_WORKER_PATH: &str = "/_pi-roam/harness/restart-worker";
-pub const HARNESS_WS_PATH: &str = "/_pi-roam/harness/ws";
-pub const HARNESS_WS_COMPAT_PATH: &str = "/_p4/harness/ws";
+pub const HARNESS_STATE_PATH: &str = "/_ultron-roam/harness/state";
+pub const HARNESS_TURN_PATH: &str = "/_ultron-roam/harness/turn";
+pub const HARNESS_CANCEL_PATH: &str = "/_ultron-roam/harness/cancel";
+pub const HARNESS_QUEUE_PATH: &str = "/_ultron-roam/harness/queue";
+pub const HARNESS_COMPACT_PATH: &str = "/_ultron-roam/harness/compact";
+pub const HARNESS_RESTART_WORKER_PATH: &str = "/_ultron-roam/harness/restart-worker";
+pub const HARNESS_WS_PATH: &str = "/_ultron-roam/harness/ws";
 pub const HARNESS_WS_SUBPROTOCOL: &str = "pi.harness.v1";
 
 #[derive(Deserialize)]
@@ -183,14 +180,10 @@ fn query_param(query: Option<&str>, key: &str) -> Option<String> {
 }
 
 fn register_mirrored_async(router: &HttpRouter, method: &str, primary_path: &str, handler: AsyncRouteHandler) {
-    let _ = router.register_async_route("pi.harness", method, primary_path, Arc::clone(&handler));
-    if let Some(rest) = primary_path.strip_prefix(BASE_PREFIX) {
-        let compat_path = format!("{OLD_BASE_PREFIX}{rest}");
-        let _ = router.register_async_route("pi.harness", method, &compat_path, handler);
-    }
+    let _ = router.register_async_route("pi.harness", method, primary_path, handler);
 }
 
-/// Mounts authenticated `/_pi-roam/harness/*` and `/_p4/harness/*` HTTP routes on `router`.
+/// Mounts authenticated `/_ultron-roam/harness/*` HTTP routes on `router`.
 pub fn mount_harness_routes(router: &HttpRouter, harness: Arc<ThingHarness>, identity: Arc<IdentityStore>) {
     {
         let h = Arc::clone(&harness);
@@ -469,7 +462,7 @@ pub fn mount_harness_routes(router: &HttpRouter, harness: Arc<ThingHarness>, ide
     }
 }
 
-/// Handles WebSocket upgrade on `/_pi-roam/harness/ws` (and `/_p4/harness/ws`), streaming
+/// Handles WebSocket upgrade on `/_ultron-roam/harness/ws`, streaming
 /// `HarnessStreamEvent` JSON text frames immediately as provider chunks and tool results arrive.
 pub async fn handle_harness_ws_upgrade(
     mut stream: TcpStream,

@@ -98,7 +98,7 @@ function scopeQuery(scope: FileScope): URLSearchParams {
 }
 
 export async function issueLocalGrant(signInId = "web-viewer"): Promise<FileScope> {
-	const res = await fetch("/_pi-roam/files/grants/issue", {
+	const res = await fetch("/_ultron-roam/files/grants/issue", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ signInId }),
@@ -108,7 +108,7 @@ export async function issueLocalGrant(signInId = "web-viewer"): Promise<FileScop
 }
 
 export async function revokeGrant(workLeaseId: string): Promise<{ readonly revoked: boolean; readonly abortedUploads: number }> {
-	const res = await fetch("/_pi-roam/files/grants/revoke", {
+	const res = await fetch("/_ultron-roam/files/grants/revoke", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ workLeaseId }),
@@ -127,7 +127,7 @@ export async function listDirectory(
 	if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
 	if (opts.filter) qs.set("filter", opts.filter);
 	if (opts.hidden) qs.set("hidden", "1");
-	const res = await fetch(`/_pi-roam/files/list?${qs.toString()}`, {
+	const res = await fetch(`/_ultron-roam/files/list?${qs.toString()}`, {
 		headers: scopeHeaders(scope),
 		cache: "no-store",
 	});
@@ -137,7 +137,7 @@ export async function listDirectory(
 
 export async function previewFile(scope: FileScope, path: string, offset = 0, limit = 65536): Promise<FilePreview> {
 	const qs = new URLSearchParams({ path, offset: String(offset), limit: String(limit) });
-	const res = await fetch(`/_pi-roam/files/preview?${qs.toString()}`, {
+	const res = await fetch(`/_ultron-roam/files/preview?${qs.toString()}`, {
 		headers: scopeHeaders(scope),
 		cache: "no-store",
 	});
@@ -148,18 +148,18 @@ export async function previewFile(scope: FileScope, path: string, offset = 0, li
 export function buildDownloadUrl(scope: FileScope, path: string): string {
 	const qs = scopeQuery(scope);
 	qs.set("path", path);
-	return `/_pi-roam/files/download?${qs.toString()}`;
+	return `/_ultron-roam/files/download?${qs.toString()}`;
 }
 
 export function buildRawUrl(scope: FileScope, path: string): string {
 	const qs = scopeQuery(scope);
 	qs.set("path", path);
-	return `/_pi-roam/files/raw?${qs.toString()}`;
+	return `/_ultron-roam/files/raw?${qs.toString()}`;
 }
 
 export async function cancelUpload(scope: FileScope, uploadId: string): Promise<void> {
 	const qs = new URLSearchParams({ uploadId });
-	await fetch(`/_pi-roam/files/uploads/cancel?${qs.toString()}`, {
+	await fetch(`/_ultron-roam/files/uploads/cancel?${qs.toString()}`, {
 		method: "POST",
 		headers: scopeHeaders(scope),
 	});
@@ -173,7 +173,7 @@ async function sendUploadChunk(
 	signal?: AbortSignal,
 ): Promise<UploadProgress> {
 	const qs = new URLSearchParams({ uploadId, offset: String(offset) });
-	const res = await fetch(`/_pi-roam/files/uploads/chunk?${qs.toString()}`, {
+	const res = await fetch(`/_ultron-roam/files/uploads/chunk?${qs.toString()}`, {
 		method: "POST",
 		headers: { ...scopeHeaders(scope), "Content-Type": "application/octet-stream" },
 		body: slice,
@@ -196,7 +196,7 @@ export async function streamUpload(
 		readonly onUploadId?: (uploadId: string) => void;
 	},
 ): Promise<UploadFinalizeResult> {
-	const startRes = await fetch("/_pi-roam/files/uploads/start", {
+	const startRes = await fetch("/_ultron-roam/files/uploads/start", {
 		method: "POST",
 		headers: { ...scopeHeaders(scope), "Content-Type": "application/json" },
 		body: JSON.stringify({
@@ -221,7 +221,7 @@ export async function streamUpload(
 			opts.onProgress?.(prog);
 		}
 		const finishQs = new URLSearchParams({ uploadId: started.uploadId });
-		const finishRes = await fetch(`/_pi-roam/files/uploads/finish?${finishQs.toString()}`, {
+		const finishRes = await fetch(`/_ultron-roam/files/uploads/finish?${finishQs.toString()}`, {
 			method: "POST",
 			headers: scopeHeaders(scope),
 			signal: opts.signal,
@@ -240,7 +240,7 @@ export async function pollWatchEvents(
 ): Promise<WatchEventsResponse> {
 	const qs = new URLSearchParams({ since: String(opts.since), waitMs: String(opts.waitMs ?? 2500) });
 	if (opts.dir !== undefined) qs.set("dir", opts.dir);
-	const res = await fetch(`/_pi-roam/files/events?${qs.toString()}`, {
+	const res = await fetch(`/_ultron-roam/files/events?${qs.toString()}`, {
 		headers: scopeHeaders(scope),
 		cache: "no-store",
 		signal: opts.signal,

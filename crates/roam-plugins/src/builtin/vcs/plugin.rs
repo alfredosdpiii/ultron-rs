@@ -69,14 +69,14 @@ impl BuiltInServerRuntimeFacet for VcsServerFacet {
         Ok(Offers {
             contracts: vec![cap],
             routes: vec![
-                "GET /_pi-roam/vcs/health".to_owned(),
-                "GET /_pi-roam/vcs/stack".to_owned(),
-                "GET /_pi-roam/vcs/diff".to_owned(),
-                "GET /_pi-roam/vcs/comments".to_owned(),
-                "POST /_pi-roam/vcs/comments".to_owned(),
-                "POST /_pi-roam/vcs/comments/handoff".to_owned(),
-                "GET /_pi-roam/vcs/deliveries".to_owned(),
-                "POST /_pi-roam/vcs/grants".to_owned(),
+                "GET /_ultron-roam/vcs/health".to_owned(),
+                "GET /_ultron-roam/vcs/stack".to_owned(),
+                "GET /_ultron-roam/vcs/diff".to_owned(),
+                "GET /_ultron-roam/vcs/comments".to_owned(),
+                "POST /_ultron-roam/vcs/comments".to_owned(),
+                "POST /_ultron-roam/vcs/comments/handoff".to_owned(),
+                "GET /_ultron-roam/vcs/deliveries".to_owned(),
+                "POST /_ultron-roam/vcs/grants".to_owned(),
             ],
             registries: vec!["vcs".to_owned()],
         })

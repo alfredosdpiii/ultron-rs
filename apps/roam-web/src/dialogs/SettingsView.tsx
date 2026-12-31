@@ -38,7 +38,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 	const focusRestorerRef = useRef(createFocusRestorer());
 
 	const loadSnapshot = async (): Promise<void> => {
-		const res = await apiRequest<ThingsSnapshot>("GET", "/_pi-roam/things-admin/snapshot");
+		const res = await apiRequest<ThingsSnapshot>("GET", "/_ultron-roam/things-admin/snapshot");
 		if (res.ok) {
 			setSnap(res.data);
 			setError(null);
@@ -83,7 +83,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 	};
 
 	const grantElevation = async (): Promise<void> => {
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/elevation/grant", { ttlMs: 300000 });
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/elevation/grant", { ttlMs: 300000 });
 		if (res.ok) await loadSnapshot();
 		else setError(res.message);
 	};
@@ -103,7 +103,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 				return;
 			}
 		}
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/objects", {
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/objects", {
 			name: formName,
 			kind: formKind,
 			parentId: parent,
@@ -125,7 +125,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 			setError(dup.error ?? "Invalid name");
 			return;
 		}
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/objects/update", {
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/objects/update", {
 			id: dialog.obj.id,
 			name: formName,
 			kind: formKind,
@@ -146,7 +146,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 			setError("Cannot move an object into itself or a descendant.");
 			return;
 		}
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/objects/move", {
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/objects/move", {
 			id: dialog.obj.id,
 			newParentId: targetParent,
 			expectedAccessVersion: dialog.openAccessVersion,
@@ -166,7 +166,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 			setError(check.reason ?? "Confirmation required");
 			return;
 		}
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/objects/archive", {
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/objects/archive", {
 			id: dialog.obj.id,
 			confirmed: true,
 			expectedAccessVersion: dialog.openAccessVersion,
@@ -190,7 +190,7 @@ export function SettingsView({ onOpenShare }: { readonly onOpenShare: (objectId:
 			idx,
 			target,
 		);
-		const res = await apiRequest("POST", "/_pi-roam/things-admin/objects/reorder", {
+		const res = await apiRequest("POST", "/_ultron-roam/things-admin/objects/reorder", {
 			parentId: obj.parentId,
 			orderedIds: nextIds,
 		});

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble a deterministic, self-contained Pi Roam release bundle + .tar.gz + .sha256 + release-manifest.json.
+# Assemble a deterministic, self-contained Ultron Roam release bundle + .tar.gz + .sha256 + release-manifest.json.
 #
 #   scripts/roam-release/package.sh [--fast-debug | --release] [--out DIR] [--version VER]
 set -euo pipefail

@@ -75,7 +75,7 @@ fn redact_frame_urls(input: &str) -> String {
 }
 
 fn find_widget_frame_url(haystack: &str) -> Option<usize> {
-    let prefixes = ["http://", "https://", "/_pi-roam/widgets/frame/", "/_p4/widgets/frame/"];
+    let prefixes = ["http://", "https://", "/_ultron-roam/widgets/frame/"];
     let mut best: Option<usize> = None;
     for prefix in prefixes {
         let mut search_from = 0;

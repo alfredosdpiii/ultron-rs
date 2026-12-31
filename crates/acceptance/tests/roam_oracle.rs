@@ -47,7 +47,7 @@ fn redaction_strips_secrets_and_ephemera_idempotently() {
             "owner_url": "http://127.0.0.1:54321/?token=owner_magic_abc123#token=frag_xyz789",
             "vault_key": "vault-super-secret-value",
             "api_secret": "never-leak-this-secret",
-            "cmd": format!("pi-roam start --dir {dir_str}/data --host 127.0.0.1"),
+            "cmd": format!("ultron-roam start --dir {dir_str}/data --host 127.0.0.1"),
             "state_path": mac_tmp,
             "created_at": "2026-12-29T01:25:13.456Z",
             "mtime_ms": 1_798_493_111_915_u64,

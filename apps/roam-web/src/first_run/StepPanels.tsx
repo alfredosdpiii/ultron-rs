@@ -11,7 +11,7 @@ export function WelcomeStepPanel(props: { readonly onDispatch: (event: FirstRunE
 	return (
 		<div className="roam-admin-stack" data-testid="onboarding-welcome-step">
 			<p>
-				Welcome to Pi Roam. Connect a provider, create your first project, and send a first message in one guided flow.
+				Welcome to Ultron Roam. Connect a provider, create your first project, and send a first message in one guided flow.
 			</p>
 			<div className="roam-actions">
 				<Button

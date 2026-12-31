@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline verifier for an unpacked Pi Roam release bundle or installed prefix."""
+"""Offline verifier for an unpacked Ultron Roam release bundle or installed prefix."""
 
 from __future__ import annotations
 
@@ -143,7 +143,7 @@ def resolve_target(args: argparse.Namespace) -> tuple[Path, str]:
 
 
 def verify_bundle_cli() -> int:
-    parser = argparse.ArgumentParser(description="Verify a Pi Roam release bundle or installed prefix offline.")
+    parser = argparse.ArgumentParser(description="Verify a Ultron Roam release bundle or installed prefix offline.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--bundle", type=Path, help="Path to unpacked bundle directory")
     group.add_argument("--prefix", type=Path, help="Path to installed prefix directory")

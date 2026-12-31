@@ -1,5 +1,5 @@
-//! Authenticated HTTP routes under `/_pi-roam/things-admin/*` and `/_pi-roam/share/*`
-//! (automatically mirrored under `/_p4/*` via `HttpRouter::register_base_routes`).
+//! Authenticated HTTP routes under `/_ultron-roam/things-admin/*` and `/_ultron-roam/share/*`
+//!.
 
 use crate::http::router::{AdmittedHttpRequest, HttpRouter, RoamHttpResponse, RouteConflictError, RouteHandler};
 use crate::identity::http::authenticate_http_request;
@@ -13,27 +13,27 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const SNAPSHOT_PATH: &str = "/_pi-roam/things-admin/snapshot";
-pub const OBJECTS_PATH: &str = "/_pi-roam/things-admin/objects";
-pub const OBJECTS_DETAIL_PATH: &str = "/_pi-roam/things-admin/objects/detail";
-pub const OBJECTS_UPDATE_PATH: &str = "/_pi-roam/things-admin/objects/update";
-pub const OBJECTS_MOVE_PATH: &str = "/_pi-roam/things-admin/objects/move";
-pub const OBJECTS_REORDER_PATH: &str = "/_pi-roam/things-admin/objects/reorder";
-pub const OBJECTS_ARCHIVE_PATH: &str = "/_pi-roam/things-admin/objects/archive";
-pub const OFFERS_TOGGLE_PATH: &str = "/_pi-roam/things-admin/offers/toggle";
-pub const ELEVATION_GRANT_PATH: &str = "/_pi-roam/things-admin/elevation/grant";
-pub const ELEVATION_REVOKE_PATH: &str = "/_pi-roam/things-admin/elevation/revoke";
-pub const SEED_BENCH_PATH: &str = "/_pi-roam/things-admin/seed-bench";
+pub const SNAPSHOT_PATH: &str = "/_ultron-roam/things-admin/snapshot";
+pub const OBJECTS_PATH: &str = "/_ultron-roam/things-admin/objects";
+pub const OBJECTS_DETAIL_PATH: &str = "/_ultron-roam/things-admin/objects/detail";
+pub const OBJECTS_UPDATE_PATH: &str = "/_ultron-roam/things-admin/objects/update";
+pub const OBJECTS_MOVE_PATH: &str = "/_ultron-roam/things-admin/objects/move";
+pub const OBJECTS_REORDER_PATH: &str = "/_ultron-roam/things-admin/objects/reorder";
+pub const OBJECTS_ARCHIVE_PATH: &str = "/_ultron-roam/things-admin/objects/archive";
+pub const OFFERS_TOGGLE_PATH: &str = "/_ultron-roam/things-admin/offers/toggle";
+pub const ELEVATION_GRANT_PATH: &str = "/_ultron-roam/things-admin/elevation/grant";
+pub const ELEVATION_REVOKE_PATH: &str = "/_ultron-roam/things-admin/elevation/revoke";
+pub const SEED_BENCH_PATH: &str = "/_ultron-roam/things-admin/seed-bench";
 
-pub const SHARE_STATE_PATH: &str = "/_pi-roam/share/state";
-pub const SHARE_GROUPS_PATH: &str = "/_pi-roam/share/groups";
-pub const SHARE_GROUPS_MEMBERS_PATH: &str = "/_pi-roam/share/groups/members";
-pub const SHARE_GRANTS_PATH: &str = "/_pi-roam/share/grants";
-pub const SHARE_REVOKE_PATH: &str = "/_pi-roam/share/grants/revoke";
-pub const SHARE_OVERRIDE_PATH: &str = "/_pi-roam/share/override";
-pub const SHARE_PRIVATE_PATH: &str = "/_pi-roam/share/private";
-pub const SHARE_INVITES_PATH: &str = "/_pi-roam/share/invites";
-pub const SHARE_REQUESTS_PATH: &str = "/_pi-roam/share/requests";
+pub const SHARE_STATE_PATH: &str = "/_ultron-roam/share/state";
+pub const SHARE_GROUPS_PATH: &str = "/_ultron-roam/share/groups";
+pub const SHARE_GROUPS_MEMBERS_PATH: &str = "/_ultron-roam/share/groups/members";
+pub const SHARE_GRANTS_PATH: &str = "/_ultron-roam/share/grants";
+pub const SHARE_REVOKE_PATH: &str = "/_ultron-roam/share/grants/revoke";
+pub const SHARE_OVERRIDE_PATH: &str = "/_ultron-roam/share/override";
+pub const SHARE_PRIVATE_PATH: &str = "/_ultron-roam/share/private";
+pub const SHARE_INVITES_PATH: &str = "/_ultron-roam/share/invites";
+pub const SHARE_REQUESTS_PATH: &str = "/_ultron-roam/share/requests";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -292,7 +292,7 @@ where
     })
 }
 
-/// Registers `/_pi-roam/things-admin/*` and `/_pi-roam/share/*` (mirrored under `/_p4/*`).
+/// Registers `/_ultron-roam/things-admin/*` and `/_ultron-roam/share/*`.
 pub fn register_things_admin_routes(
     router: &HttpRouter,
     identity: Arc<IdentityStore>,

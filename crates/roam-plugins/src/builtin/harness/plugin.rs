@@ -71,13 +71,13 @@ impl BuiltInServerRuntimeFacet for HarnessServerFacet {
                     "capability": "thingHarness",
                     "version": env!("CARGO_PKG_VERSION"),
                     "routes": [
-                        "/_pi-roam/harness/state",
-                        "/_pi-roam/harness/turn",
-                        "/_pi-roam/harness/cancel",
-                        "/_pi-roam/harness/queue",
-                        "/_pi-roam/harness/compact",
-                        "/_pi-roam/harness/restart-worker",
-                        "/_pi-roam/harness/ws",
+                        "/_ultron-roam/harness/state",
+                        "/_ultron-roam/harness/turn",
+                        "/_ultron-roam/harness/cancel",
+                        "/_ultron-roam/harness/queue",
+                        "/_ultron-roam/harness/compact",
+                        "/_ultron-roam/harness/restart-worker",
+                        "/_ultron-roam/harness/ws",
                     ]
                 }))
             },

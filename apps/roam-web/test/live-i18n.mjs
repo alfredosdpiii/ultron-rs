@@ -123,7 +123,7 @@ function startStaticServer(port) {
 			res.end(JSON.stringify({ baseHash: "i18n-e2e", pluginBundleHash: "i18n-e2e", generation: 1 }));
 			return;
 		}
-		if (url.pathname === "/_pi-roam/first-run/state") {
+		if (url.pathname === "/_ultron-roam/first-run/state") {
 			res.writeHead(200, { "Content-Type": "application/json" });
 			res.end(
 				JSON.stringify({
@@ -133,14 +133,14 @@ function startStaticServer(port) {
 			);
 			return;
 		}
-		if (url.pathname === "/_pi-roam/share/state") {
+		if (url.pathname === "/_ultron-roam/share/state") {
 			res.writeHead(403, { "Content-Type": "application/json" });
 			res.end(JSON.stringify({ error: "forbidden", message: "Access denied for guest" }));
 			return;
 		}
 		if (url.pathname === "/manifest.webmanifest") {
 			res.writeHead(200, { "Content-Type": "application/json" });
-			res.end(JSON.stringify({ name: "Pi Roam" }));
+			res.end(JSON.stringify({ name: "Ultron Roam" }));
 			return;
 		}
 		if (url.pathname === "/sw.js") {

@@ -1,8 +1,8 @@
-//! Authenticated HTTP routes (`/ _pi-roam/workers/*` mirrored under `/_p4/workers/*`)
+//! Authenticated HTTP routes (`/_ultron-roam/workers/*`
 //! and local control-socket command handlers for session worker supervision.
 
 use super::supervisor::{WorkerSupervisor, WorkerSupervisorError};
-use crate::http::{AdmittedHttpRequest, BASE_PREFIX, HttpRouter, OLD_BASE_PREFIX, RoamHttpResponse};
+use crate::http::{AdmittedHttpRequest, HttpRouter, RoamHttpResponse};
 use crate::identity::http::authenticate_http_request;
 use crate::identity::{IdentityStore, wall_now_ms};
 use crate::local::LocalAnswer;
@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const WORKERS_STATUS_PATH: &str = "/_pi-roam/workers/status";
-pub const WORKERS_ENSURE_PATH: &str = "/_pi-roam/workers/ensure";
-pub const WORKERS_STOP_PATH: &str = "/_pi-roam/workers/stop";
-pub const WORKERS_RETRY_PATH: &str = "/_pi-roam/workers/retry";
+pub const WORKERS_STATUS_PATH: &str = "/_ultron-roam/workers/status";
+pub const WORKERS_ENSURE_PATH: &str = "/_ultron-roam/workers/ensure";
+pub const WORKERS_STOP_PATH: &str = "/_ultron-roam/workers/stop";
+pub const WORKERS_RETRY_PATH: &str = "/_ultron-roam/workers/retry";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,14 +92,10 @@ fn register_mirrored_async(
     primary_path: &str,
     handler: crate::http::router::AsyncRouteHandler,
 ) {
-    let _ = router.register_async_route("pi.runner", method, primary_path, Arc::clone(&handler));
-    if let Some(rest) = primary_path.strip_prefix(BASE_PREFIX) {
-        let compat_path = format!("{OLD_BASE_PREFIX}{rest}");
-        let _ = router.register_async_route("pi.runner", method, &compat_path, handler);
-    }
+    let _ = router.register_async_route("pi.runner", method, primary_path, handler);
 }
 
-/// Mounts authenticated `/_pi-roam/workers/*` and `/_p4/workers/*` routes on `router`.
+/// Mounts authenticated `/_ultron-roam/workers/*` routes on `router`.
 pub fn mount_worker_routes(router: &HttpRouter, supervisor: Arc<WorkerSupervisor>, identity: Arc<IdentityStore>) {
     {
         let sup = Arc::clone(&supervisor);

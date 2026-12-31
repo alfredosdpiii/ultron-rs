@@ -47,7 +47,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -135,7 +135,7 @@ try {
 	assert.ok(tokenIdx !== -1, `missing #token= in ${loginJson.url}`);
 	const ownerLinkToken = loginJson.url.slice(tokenIdx + "#token=".length).trim();
 
-	const redeemRes = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const redeemRes = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ token: ownerLinkToken, label: "live-diff-e2e", kind: "owner" }),
@@ -144,7 +144,7 @@ try {
 	assert.equal(redeemRes.status, 200, `redeem failed: ${JSON.stringify(ownerAuth)}`);
 	const ownerToken = ownerAuth.token;
 
-	const unauthRes = await fetch(`${baseUrl}/_pi-roam/vcs/stack`);
+	const unauthRes = await fetch(`${baseUrl}/_ultron-roam/vcs/stack`);
 	assert.equal(unauthRes.status, 401, "unauthenticated stack must return 401");
 
 	browser = await chromium.launch({
@@ -188,7 +188,7 @@ try {
 	await phonePage.click('[data-testid="vcs-handoff-btn"]');
 	await delay(100);
 
-	const delivRes = await fetch(`${baseUrl}/_pi-roam/vcs/deliveries?conversationId=conv-live-48`, {
+	const delivRes = await fetch(`${baseUrl}/_ultron-roam/vcs/deliveries?conversationId=conv-live-48`, {
 		headers: { Authorization: `Bearer ${ownerToken}` },
 	});
 	assert.equal(delivRes.status, 200);

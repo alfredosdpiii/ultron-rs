@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Acceptance CLI for Pi Roam Durable SQLite WAL crash-recovery, integrity checks, and benchmarks.
+//! Acceptance CLI for Ultron Roam Durable SQLite WAL crash-recovery, integrity checks, and benchmarks.
 
 use chord_delta::{Op, Seg};
 use durable::{

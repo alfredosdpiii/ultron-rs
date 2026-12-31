@@ -2,8 +2,7 @@
   "schema_version": 1,
   "oracle_commit": "d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb",
   "package_names": [
-    "@ultron/roam",
-    "@earendil-works/pi-roam"
+    "@ultron/roam"
   ],
   "summary": {
     "core_subpaths": 8,
@@ -2345,7 +2344,7 @@
           "target_pr": "PR-08"
         },
         {
-          "name": "PiRoamPrincipal",
+          "name": "UltronRoamPrincipal",
           "kind": "value",
           "status": "deferred",
           "target_pr": "PR-08"
@@ -5799,7 +5798,7 @@
           "target_pr": "PR-10"
         },
         {
-          "name": "PI_ROAM_CODE",
+          "name": "ULTRON_ROAM_CODE",
           "kind": "value",
           "status": "deferred",
           "target_pr": "PR-10"
@@ -5865,7 +5864,7 @@
           "target_pr": "PR-10"
         },
         {
-          "name": "PiRoamCode",
+          "name": "UltronRoamCode",
           "kind": "type",
           "status": "deferred",
           "target_pr": "PR-10"
@@ -7395,7 +7394,7 @@
           "target_pr": "PR-11"
         },
         {
-          "name": "PI_ROAM_CODE",
+          "name": "ULTRON_ROAM_CODE",
           "kind": "value",
           "status": "deferred",
           "target_pr": "PR-11"
@@ -7407,7 +7406,7 @@
           "target_pr": "PR-11"
         },
         {
-          "name": "PiRoamCode",
+          "name": "UltronRoamCode",
           "kind": "type",
           "status": "deferred",
           "target_pr": "PR-11"

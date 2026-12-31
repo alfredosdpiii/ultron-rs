@@ -15,10 +15,7 @@
       "@ultron/roam/v1/web": ["../../packages/roam-sdk/src/v1/web.ts"],
       "@ultron/roam/v1/web/kit": ["../../packages/roam-sdk/src/v1/web-kit.ts"],
       "@ultron/roam/host": ["../../packages/roam-sdk/src/host/index.ts"],
-      "@ultron/roam/catalog": ["../../packages/roam-sdk/src/catalog/index.ts"],
-      "@earendil-works/pi-roam/v1": ["../../packages/roam-sdk/src/v1/index.ts"],
-      "@earendil-works/pi-roam/v1/web": ["../../packages/roam-sdk/src/v1/web.ts"],
-      "@earendil-works/pi-roam/v1/web/kit": ["../../packages/roam-sdk/src/v1/web-kit.ts"]
+      "@ultron/roam/catalog": ["../../packages/roam-sdk/src/catalog/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "../../packages/roam-sdk/src/v1/node-builtins.d.ts"]

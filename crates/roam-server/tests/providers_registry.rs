@@ -490,7 +490,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, body) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/providers/accounts/api-key",
+        "/_ultron-roam/providers/accounts/api-key",
         &token,
         Some(&json!({
             "accountId": "local-stream",
@@ -507,7 +507,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, _) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/providers/select",
+        "/_ultron-roam/providers/select",
         &token,
         Some(&json!({ "accountId": "local-stream", "modelId": "fixture-model-a" })),
     )
@@ -517,7 +517,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, turn1) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/harness/turn",
+        "/_ultron-roam/harness/turn",
         &token,
         Some(&json!({
             "sessionId": "prov-e2e",
@@ -531,7 +531,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, _) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/providers/select",
+        "/_ultron-roam/providers/select",
         &token,
         Some(&json!({ "accountId": "local-stream", "modelId": "fixture-model-b" })),
     )
@@ -541,7 +541,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, turn2) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/harness/turn",
+        "/_ultron-roam/harness/turn",
         &token,
         Some(&json!({
             "sessionId": "prov-e2e",
@@ -555,7 +555,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, rev) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/providers/accounts/revoke",
+        "/_ultron-roam/providers/accounts/revoke",
         &token,
         Some(&json!({ "accountId": "local-stream" })),
     )
@@ -569,7 +569,7 @@ async fn live_http_swap_model_and_revoke_blocks_outbound_request() {
     let (st, turn3) = send_http_json(
         addr,
         "POST",
-        "/_pi-roam/harness/turn",
+        "/_ultron-roam/harness/turn",
         &token,
         Some(&json!({
             "sessionId": "prov-e2e",

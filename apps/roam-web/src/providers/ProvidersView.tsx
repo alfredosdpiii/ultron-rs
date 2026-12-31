@@ -45,10 +45,10 @@ function resolveDefaultAccountId(snapshot: ProviderSnapshot | null): string {
 
 async function fetchProvidersBundle(seedCount?: number): Promise<Partial<ProvidersPageState>> {
 	const count = seedCount ?? parseSeedCount(globalThis.location ? globalThis.location.search : "");
-	const catalogPath = count > 0 ? `/_pi-roam/providers/catalog?seedCount=${count}` : "/_pi-roam/providers/catalog";
+	const catalogPath = count > 0 ? `/_ultron-roam/providers/catalog?seedCount=${count}` : "/_ultron-roam/providers/catalog";
 	const [kindsRes, snapRes, catRes] = await Promise.all([
-		apiRequest<{ readonly kinds: readonly ProviderKindDescriptor[] }>("GET", "/_pi-roam/providers/kinds"),
-		apiRequest<{ readonly snapshot: ProviderSnapshot }>("GET", "/_pi-roam/providers/snapshot"),
+		apiRequest<{ readonly kinds: readonly ProviderKindDescriptor[] }>("GET", "/_ultron-roam/providers/kinds"),
+		apiRequest<{ readonly snapshot: ProviderSnapshot }>("GET", "/_ultron-roam/providers/snapshot"),
 		apiRequest<{ readonly catalog: CatalogPage }>("GET", catalogPath),
 	]);
 	performance.mark("roam:providers:ready");
@@ -126,7 +126,7 @@ export function ProvidersView(): ReactNode {
 		setPage((prev) => ({ ...prev, pickerError: null, turnStatus: null }));
 		const res = await apiRequest<{ readonly provenance?: { readonly model?: string } }>(
 			"POST",
-			"/_pi-roam/harness/turn",
+			"/_ultron-roam/harness/turn",
 			{ sessionId: "live-providers-e2e", useSelectedProvider: true, prompt: "provider verification turn" },
 		);
 		if (!res.ok) {
@@ -192,8 +192,8 @@ export function ProvidersView(): ReactNode {
 					<AccountRow
 						key={acct.accountId}
 						acct={acct}
-						onRefresh={(id) => postAndReload("/_pi-roam/providers/accounts/refresh", { accountId: id })}
-						onRevoke={(id) => postAndReload("/_pi-roam/providers/accounts/revoke", { accountId: id })}
+						onRefresh={(id) => postAndReload("/_ultron-roam/providers/accounts/refresh", { accountId: id })}
+						onRevoke={(id) => postAndReload("/_ultron-roam/providers/accounts/revoke", { accountId: id })}
 					/>
 				))}
 			</div>
@@ -202,7 +202,7 @@ export function ProvidersView(): ReactNode {
 				kinds={page.kinds}
 				catalog={page.catalog}
 				selectedModelId={page.snapshot?.selected?.modelId ?? null}
-				onSelectModel={(modelId) => postAndReload("/_pi-roam/providers/select", { accountId: activeAccountId, modelId })}
+				onSelectModel={(modelId) => postAndReload("/_ultron-roam/providers/select", { accountId: activeAccountId, modelId })}
 			/>
 		</section>
 	);

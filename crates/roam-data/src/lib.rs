@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! SQLite WAL persistence, Durable storage backend, and Chord SQLite store for Pi Roam.
+//! SQLite WAL persistence, Durable storage backend, and Chord SQLite store for Ultron Roam.
 
 pub mod attachments;
 pub mod chord_store;

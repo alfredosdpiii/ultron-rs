@@ -17,7 +17,7 @@ import { createI18nRuntime, type I18nRuntime } from "../i18n/index.ts";
 
 export const SHELL_MESSAGES = defineMessages("pi.shell", {
 	en: {
-		"pi.shell.brand": "Pi Roam",
+		"pi.shell.brand": "Ultron Roam",
 		"pi.shell.nav.label": "Primary navigation",
 		"pi.shell.nav.home": "Home",
 		"pi.shell.nav.files": "Files",

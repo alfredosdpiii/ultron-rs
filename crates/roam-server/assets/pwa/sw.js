@@ -1,6 +1,6 @@
-// Pi Roam's service worker: the app starts
+// Ultron Roam's service worker: the app starts
 // without the network, or before it answers (a cold start of the home-screen app, a slow connection). It keeps only the
-// app itself, never data (Pi Roam keeps none on the device: everything a page shows comes over its link):
+// app itself, never data (Ultron Roam keeps none on the device: everything a page shows comes over its link):
 //
 // - the page (`/`, `/-/…`, `/w/<id>/…`, `/at/w/<id>/…`: `src/api/v1/web/route.ts`; one shell for all of them; the modal
 //   route   rides in the query, which no rule here reads):   from the network first, the last one kept when the network
@@ -15,13 +15,13 @@
 //   file is kept once a page loaded it through the worker (from the second load on).
 // - everything else (the base hash, the WebSocket, uploads, routes): the network, untouched.
 //
-// Pi Roam serves no source modules either: every file of the web bundle it keeps is content-named, and the page is
+// Ultron Roam serves no source modules either: every file of the web bundle it keeps is content-named, and the page is
 // never preferred to the network. Served as an attachment (`src/installable.ts`): Chord's inline files carry a
 // `sandbox` CSP, under which a worker would have no caches.
 
-// Pi Roam's own caches, beside any other app of the origin.
-const PREFIX = "pi-roam-app-";
-// The caches Pi Roam kept under its development name, which only activate drops (`keepPage` drops its own prefix's).
+// Ultron Roam's own caches, beside any other app of the origin.
+const PREFIX = "ultron-roam-app-";
+// The caches Ultron Roam kept under its development name, which only activate drops (`keepPage` drops its own prefix's).
 const OLD_PREFIX = "p4-app-";
 const SHELL = `${PREFIX}shell`;
 const BUNDLE = "/_chord/web/";
@@ -35,7 +35,7 @@ const VERSIONS = 2;
  * `test/service-worker.test.ts` holds the two side by side).
  */
 const isPage = (path) => /^\/(?:-(?:\/.*)?|w\/+[^/].*|at\/+w\/+[^/].*)?$/.test(path);
-// Pi Roam's page names its version by its base bundle's file (Chord's content-named `base.<hash>.js`), not an
+// Ultron Roam's page names its version by its base bundle's file (Chord's content-named `base.<hash>.js`), not an
 // attribute.
 const versionOf = (html) => /src="\/_chord\/web\/base\.([^"/]+)\.js"/.exec(html)?.[1];
 const bundleCache = (version) => `${PREFIX}bundle-${version}`;

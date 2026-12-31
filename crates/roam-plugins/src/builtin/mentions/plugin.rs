@@ -74,11 +74,11 @@ impl BuiltInServerRuntimeFacet for MentionsServerFacet {
         Ok(Offers {
             contracts: vec![cap],
             routes: vec![
-                "GET /_pi-roam/mentions/lookup".to_owned(),
-                "GET /_pi-roam/mentions/sources".to_owned(),
-                "POST /_pi-roam/mentions/resolve".to_owned(),
-                "POST /_pi-roam/mentions/sources/register".to_owned(),
-                "POST /_pi-roam/mentions/targets/revoke".to_owned(),
+                "GET /_ultron-roam/mentions/lookup".to_owned(),
+                "GET /_ultron-roam/mentions/sources".to_owned(),
+                "POST /_ultron-roam/mentions/resolve".to_owned(),
+                "POST /_ultron-roam/mentions/sources/register".to_owned(),
+                "POST /_ultron-roam/mentions/targets/revoke".to_owned(),
             ],
             registries: vec!["mentions".to_owned()],
         })

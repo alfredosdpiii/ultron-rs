@@ -49,7 +49,7 @@ export function WidgetView(): ReactNode {
 	const [telemetry, setTelemetry] = useState<TelemetryState>(EMPTY_TELEMETRY);
 
 	useMountEffect(() => {
-		void fetch("/_pi-roam/widgets/list")
+		void fetch("/_ultron-roam/widgets/list")
 			.then((res) => (res.ok ? res.json() : null))
 			.then((data: { readonly widgets: readonly WidgetSummary[] } | null) => {
 				if (!data) return;

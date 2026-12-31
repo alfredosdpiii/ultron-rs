@@ -27,7 +27,7 @@ export async function lookupMentions(
 	if (params.limit !== undefined) qs.set("limit", String(params.limit));
 	qs.set("seq", String(params.seq));
 
-	const res = await fetch(`/_pi-roam/mentions/lookup?${qs.toString()}`, {
+	const res = await fetch(`/_ultron-roam/mentions/lookup?${qs.toString()}`, {
 		headers: scopeHeaders(scope),
 		cache: "no-store",
 		signal,
@@ -43,7 +43,7 @@ export async function resolveMentions(
 	draft: string,
 	mentions: readonly MentionRef[] = [],
 ): Promise<ExpandOutcome> {
-	const res = await fetch("/_pi-roam/mentions/resolve", {
+	const res = await fetch("/_ultron-roam/mentions/resolve", {
 		method: "POST",
 		headers: {
 			...scopeHeaders(scope),

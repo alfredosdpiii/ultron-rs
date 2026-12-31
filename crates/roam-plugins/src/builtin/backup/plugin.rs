@@ -9,14 +9,14 @@ use serde_json::json;
 use std::sync::Arc;
 
 const BACKUP_ROUTES: &[&str] = &[
-    "GET /_pi-roam/backup/status",
-    "GET /_pi-roam/backup/targets",
-    "POST /_pi-roam/backup/targets",
-    "POST /_pi-roam/backup/run",
-    "GET /_pi-roam/backup/devices",
-    "GET /_pi-roam/backup/devices/download",
-    "POST /_pi-roam/backup/restore/preview",
-    "POST /_pi-roam/backup/restore/apply",
+    "GET /_ultron-roam/backup/status",
+    "GET /_ultron-roam/backup/targets",
+    "POST /_ultron-roam/backup/targets",
+    "POST /_ultron-roam/backup/run",
+    "GET /_ultron-roam/backup/devices",
+    "GET /_ultron-roam/backup/devices/download",
+    "POST /_ultron-roam/backup/restore/preview",
+    "POST /_ultron-roam/backup/restore/apply",
 ];
 
 const BACKUP_REGISTRIES: &[&str] = &["backup.targets", "backup.carry_over"];

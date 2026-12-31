@@ -157,7 +157,7 @@ class LiveGenerationController implements GenerationController {
 	private async reloadAffectedBundles(event: GenerationEventPayload): Promise<GenerationTransitionResult> {
 		const staged: Record<string, LoadedBundleState> = {};
 		for (const pluginId of event.affectedPlugins) {
-			const bundleUrl = buildPluginBundleUrl(this.options.bundleBasePath ?? "/_pi-roam", pluginId, event.generationNum);
+			const bundleUrl = buildPluginBundleUrl(this.options.bundleBasePath ?? "/_ultron-roam", pluginId, event.generationNum);
 			const source = await this.options.loadBundle(pluginId, event.generationNum, bundleUrl);
 			staged[pluginId] = { pluginId, generationNum: event.generationNum, bundleUrl, source };
 		}

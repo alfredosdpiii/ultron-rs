@@ -9,14 +9,7 @@ use std::path::Path;
 pub const MANIFEST_FILE: &str = "plugin.json";
 pub const PACKAGE_FILE: &str = "package.json";
 
-pub const HOST_PACKAGES: &[&str] = &[
-    "@earendil-works/pi-roam",
-    "@ultron/roam",
-    "react",
-    "react-dom",
-    "@base-ui/react",
-    "marked",
-];
+pub const HOST_PACKAGES: &[&str] = &["@ultron/roam", "react", "react-dom", "@base-ui/react", "marked"];
 
 const HOST_PACKAGE_PREFIXES: &[&str] = &["@earendil-works/elanor-"];
 const INSTALLED_DEP_FIELDS: &[&str] = &["dependencies", "optionalDependencies"];

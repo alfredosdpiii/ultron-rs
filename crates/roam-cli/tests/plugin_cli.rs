@@ -106,7 +106,7 @@ fn plugin_new_and_check_offline_roundtrip_and_invalid_diagnostics() {
     let mut pkg: Value =
         serde_json::from_str(&std::fs::read_to_string(bad_deps_dir.join("package.json")).expect("read pkg"))
             .expect("parse pkg");
-    pkg["dependencies"] = json!({ "react": "19.1.0", "@earendil-works/pi-roam": "1.0.2" });
+    pkg["dependencies"] = json!({ "react": "19.1.0", "@ultron/roam": "1.0.2" });
     std::fs::write(
         bad_deps_dir.join("package.json"),
         serde_json::to_string_pretty(&pkg).expect("ser pkg"),

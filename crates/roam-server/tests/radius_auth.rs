@@ -122,11 +122,11 @@ async fn radius_callback_binding_wrong_instance_allowed_addresses_and_logout_iso
         .expect("issue local");
     let token = issued.token.as_str();
 
-    let (unauth_status, _) = http_json(port, "GET", "/_pi-roam/radius/status", None, None).await;
+    let (unauth_status, _) = http_json(port, "GET", "/_ultron-roam/radius/status", None, None).await;
     assert_eq!(unauth_status, 401);
 
-    let (s1, v1) = http_json(port, "GET", "/_pi-roam/radius/status", Some(token), None).await;
-    let (s2, v2) = http_json(port, "GET", "/_p4/radius/status", Some(token), None).await;
+    let (s1, v1) = http_json(port, "GET", "/_ultron-roam/radius/status", Some(token), None).await;
+    let (s2, v2) = http_json(port, "GET", "/_ultron-roam/radius/status", Some(token), None).await;
     assert_eq!(s1, 200);
     assert_eq!(s2, 200);
     assert_eq!(v1["state"]["state"], "signedOut");
@@ -265,7 +265,7 @@ async fn radius_callback_binding_wrong_instance_allowed_addresses_and_logout_iso
     assert_eq!(svc.state(), RadiusState::SignedOut);
     assert!(!svc.relay_active());
 
-    let (logout_status, logout_val) = http_json(port, "POST", "/_pi-roam/radius/logout", Some(token), None).await;
+    let (logout_status, logout_val) = http_json(port, "POST", "/_ultron-roam/radius/logout", Some(token), None).await;
     assert_eq!(logout_status, 200);
     assert_eq!(logout_val["relayDisabled"], true);
     assert_eq!(logout_val["localSessionsRevoked"], false);
@@ -490,7 +490,7 @@ async fn radius_live_contract_twin_e2e() {
     let (st, start_val) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/login/start",
+        "/_ultron-roam/radius/login/start",
         Some(bearer),
         Some(&json!({ "gatewayUrl": gateway_url, "deviceId": "e2e-dev-1" })),
     )
@@ -501,7 +501,7 @@ async fn radius_live_contract_twin_e2e() {
     let (cb_st, _) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/login/callback",
+        "/_ultron-roam/radius/login/callback",
         Some(bearer),
         Some(&json!({
             "nonce": nonce,
@@ -587,7 +587,7 @@ async fn radius_live_contract_twin_e2e() {
     let (adm_st, _) = http_json(
         port,
         "POST",
-        "/_pi-roam/radius/invites/admit",
+        "/_ultron-roam/radius/invites/admit",
         Some(bearer),
         Some(&json!({
             "token": "tok-e2e-inv",
@@ -607,14 +607,14 @@ async fn radius_live_contract_twin_e2e() {
     assert!(next_snaps > prev_snaps);
     assert!(twin.connect_count.load(Ordering::Acquire) >= 2);
 
-    let (lo_st, lo_val) = http_json(port, "POST", "/_pi-roam/radius/logout", Some(bearer), None).await;
+    let (lo_st, lo_val) = http_json(port, "POST", "/_ultron-roam/radius/logout", Some(bearer), None).await;
     assert_eq!(lo_st, 200);
     assert_eq!(lo_val["relayDisabled"], true);
     assert_eq!(lo_val["localSessionsRevoked"], false);
     assert_eq!(server.radius().state(), RadiusState::SignedOut);
     assert!(!server.radius().relay_active());
 
-    let (si_st, si_val) = http_json(port, "GET", "/_pi-roam/signed-in", Some(bearer), None).await;
+    let (si_st, si_val) = http_json(port, "GET", "/_ultron-roam/signed-in", Some(bearer), None).await;
     assert_eq!(si_st, 200);
     assert_eq!(si_val["signInId"], local_session.session.sign_in_id);
 

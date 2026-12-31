@@ -86,7 +86,7 @@ pub struct ForwardRecord {
     pub opened_by: String,
 }
 
-/// Port forwarding carrier per machine kind (`ForwardCarrier` in upstream `@earendil-works/pi-roam/v1/server/ports`).
+/// Port forwarding carrier per machine kind (`ForwardCarrier` in upstream `@earendil-works/ultron-roam/v1/server/ports`).
 pub trait PortCarrier: Send + Sync {
     fn kind(&self) -> &KindId;
     fn read(&self, machine: &MachineId) -> BoxFuture<'_, Result<Vec<ForwardRecord>, ChordError>>;

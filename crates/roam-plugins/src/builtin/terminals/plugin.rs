@@ -78,7 +78,7 @@ impl BuiltInServerRuntimeFacet for TerminalsServerFacet {
         )))?;
         Ok(Offers {
             contracts: vec![info_cap],
-            routes: vec!["/_pi-roam/terminals".to_owned()],
+            routes: vec!["/_ultron-roam/terminals".to_owned()],
             registries: vec!["terminals".to_owned()],
         })
     }

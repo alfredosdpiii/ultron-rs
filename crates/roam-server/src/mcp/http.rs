@@ -1,5 +1,5 @@
 //! Authenticated HTTP routes for MCP server discovery, configuration, refresh,
-//! tool invocation, and live credential/config revocation under `/_pi-roam/mcp/*` and `/_p4/mcp/*`.
+//! tool invocation, and live credential/config revocation under `/_ultron-roam/mcp/*`.
 
 use super::manager::McpManager;
 use super::types::{McpError, McpServerConfig, McpToolCallRequest};
@@ -13,12 +13,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-pub const MCP_SERVERS_PATH: &str = "/_pi-roam/mcp/servers";
-pub const MCP_REMOVE_PATH: &str = "/_pi-roam/mcp/remove";
-pub const MCP_TOOLS_PATH: &str = "/_pi-roam/mcp/tools";
-pub const MCP_REFRESH_PATH: &str = "/_pi-roam/mcp/refresh";
-pub const MCP_CALL_PATH: &str = "/_pi-roam/mcp/call";
-pub const MCP_REVOKE_PATH: &str = "/_pi-roam/mcp/revoke";
+pub const MCP_SERVERS_PATH: &str = "/_ultron-roam/mcp/servers";
+pub const MCP_REMOVE_PATH: &str = "/_ultron-roam/mcp/remove";
+pub const MCP_TOOLS_PATH: &str = "/_ultron-roam/mcp/tools";
+pub const MCP_REFRESH_PATH: &str = "/_ultron-roam/mcp/refresh";
+pub const MCP_CALL_PATH: &str = "/_ultron-roam/mcp/call";
+pub const MCP_REVOKE_PATH: &str = "/_ultron-roam/mcp/revoke";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,7 +79,7 @@ where
     })
 }
 
-/// Registers `/_pi-roam/mcp/*` routes (and automatic `/_p4/mcp/*` mirrors) on `router`.
+/// Registers `/_ultron-roam/mcp/*` routes on `router`.
 pub fn register_mcp_routes(
     router: &HttpRouter,
     identity: Arc<IdentityStore>,

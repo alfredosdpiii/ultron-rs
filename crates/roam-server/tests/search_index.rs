@@ -220,7 +220,7 @@ async fn http_routes_parity_live_role_changes_and_zero_source_mutation() {
     assert_eq!(st_rep, 200);
     assert_eq!(rep_val["entriesIndexed"].as_u64(), Some(3));
 
-    // Query via /_pi-roam/search/query (POST) and /_p4/search/query (GET)
+    // Query via /_ultron-roam/search/query (POST) and /_ultron-roam/search/query (GET)
     let (st_q1, q1_val) = http_json(
         port,
         "POST",
@@ -237,7 +237,7 @@ async fn http_routes_parity_live_role_changes_and_zero_source_mutation() {
     let (st_p4, p4_val) = http_json(
         port,
         "GET",
-        "/_p4/search/query?q=%E6%A4%9C%E7%B4%A2%E5%B1%A5%E6%AD%B4",
+        "/_ultron-roam/search/query?q=%E6%A4%9C%E7%B4%A2%E5%B1%A5%E6%AD%B4",
         &bob_tok,
         None,
     )
@@ -532,7 +532,7 @@ async fn agent_local_context_tools_post_compaction_and_isolation() {
     let (st_cr, cr_val) = http_json(
         port,
         "POST",
-        "/_p4/context/read",
+        "/_ultron-roam/context/read",
         &alice_tok,
         Some(json!({ "sessionId": s_alice.id, "mode": "tail", "count": 2 })),
     )

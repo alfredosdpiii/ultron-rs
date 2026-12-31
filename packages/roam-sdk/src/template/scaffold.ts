@@ -40,7 +40,7 @@ export function scaffoldThirdPartyPluginFiles(opts: ScaffoldOptions): Readonly<R
 				"./web": "./web.mjs",
 			},
 			peerDependencies: {
-				"@earendil-works/pi-roam": `=${roamVersion}`,
+				"@ultron/roam": `=${roamVersion}`,
 				react: "=19.1.0",
 				"react-dom": "=19.1.0",
 			},
@@ -51,7 +51,7 @@ export function scaffoldThirdPartyPluginFiles(opts: ScaffoldOptions): Readonly<R
 	);
 
 	const pluginMjs = [
-		'import { SUBPATH } from "@earendil-works/pi-roam/v1";',
+		'import { SUBPATH } from "@ultron/roam/v1";',
 		'import { registerServer } from "./server.mjs";',
 		'import { registerWorker } from "./worker.mjs";',
 		"",
@@ -65,7 +65,7 @@ export function scaffoldThirdPartyPluginFiles(opts: ScaffoldOptions): Readonly<R
 	].join("\n");
 
 	const serverMjs = [
-		'import { SUBPATH } from "@earendil-works/pi-roam/v1/server";',
+		'import { SUBPATH } from "@ultron/roam/v1/server";',
 		"",
 		"export const serverSubpath = SUBPATH;",
 		"",
@@ -83,7 +83,7 @@ export function scaffoldThirdPartyPluginFiles(opts: ScaffoldOptions): Readonly<R
 	].join("\n");
 
 	const workerMjs = [
-		'import { SUBPATH } from "@earendil-works/pi-roam/v1/worker";',
+		'import { SUBPATH } from "@ultron/roam/v1/worker";',
 		"",
 		"export const workerSubpath = SUBPATH;",
 		"",
@@ -97,7 +97,7 @@ export function scaffoldThirdPartyPluginFiles(opts: ScaffoldOptions): Readonly<R
 	].join("\n");
 
 	const webMjs = [
-		'import { SUBPATH } from "@earendil-works/pi-roam/v1/web";',
+		'import { SUBPATH } from "@ultron/roam/v1/web";',
 		"",
 		"export const webSubpath = SUBPATH;",
 		"",

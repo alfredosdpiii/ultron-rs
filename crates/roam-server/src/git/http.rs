@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const VCS_HEALTH_PATH: &str = "/_pi-roam/vcs/health";
-pub const VCS_STACK_PATH: &str = "/_pi-roam/vcs/stack";
-pub const VCS_DIFF_PATH: &str = "/_pi-roam/vcs/diff";
-pub const VCS_COMMENTS_PATH: &str = "/_pi-roam/vcs/comments";
-pub const VCS_HANDOFF_PATH: &str = "/_pi-roam/vcs/comments/handoff";
-pub const VCS_DELIVERIES_PATH: &str = "/_pi-roam/vcs/deliveries";
-pub const VCS_GRANTS_PATH: &str = "/_pi-roam/vcs/grants";
+pub const VCS_HEALTH_PATH: &str = "/_ultron-roam/vcs/health";
+pub const VCS_STACK_PATH: &str = "/_ultron-roam/vcs/stack";
+pub const VCS_DIFF_PATH: &str = "/_ultron-roam/vcs/diff";
+pub const VCS_COMMENTS_PATH: &str = "/_ultron-roam/vcs/comments";
+pub const VCS_HANDOFF_PATH: &str = "/_ultron-roam/vcs/comments/handoff";
+pub const VCS_DELIVERIES_PATH: &str = "/_ultron-roam/vcs/deliveries";
+pub const VCS_GRANTS_PATH: &str = "/_ultron-roam/vcs/grants";
 
 #[derive(Clone)]
 pub struct GitReviewService {

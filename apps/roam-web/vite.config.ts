@@ -21,7 +21,7 @@ function nodeBuiltinsBrowserPlugin(): Plugin {
 		},
 		load(id) {
 			if (id === FS_ID) {
-				return `export function readFileSync() { return JSON.stringify({ schema_version: 1, oracle_commit: "d5c6ac06", package_names: ["@ultron/roam", "@earendil-works/pi-roam"], summary: { core_subpaths: 8, plugin_contract_subpaths: 0, frozen_exports: 0, deferred_exports: 0 }, subpaths: [], plugin_contract_subpaths: [] }); }`;
+				return `export function readFileSync() { return JSON.stringify({ schema_version: 1, oracle_commit: "d5c6ac06", package_names: ["@ultron/roam"], summary: { core_subpaths: 8, plugin_contract_subpaths: 0, frozen_exports: 0, deferred_exports: 0 }, subpaths: [], plugin_contract_subpaths: [] }); }`;
 			}
 			if (id === ZLIB_ID) {
 				return `export function deflateRawSync(b) { return b; }\nexport function inflateRawSync(b) { return b; }`;
@@ -41,9 +41,9 @@ export default defineConfig({
 			{ find: /^@ultron\/roam\/v1$/, replacement: path.join(SDK_V1, "index.ts") },
 			{ find: /^@ultron\/roam\/host$/, replacement: path.join(SDK_HOST, "index.ts") },
 			{ find: /^@ultron\/roam\/catalog$/, replacement: path.join(SDK_CATALOG, "index.ts") },
-			{ find: /^@earendil-works\/pi-roam\/v1\/web\/kit$/, replacement: path.join(SDK_V1, "web-kit.ts") },
-			{ find: /^@earendil-works\/pi-roam\/v1\/web$/, replacement: path.join(SDK_V1, "web.ts") },
-			{ find: /^@earendil-works\/pi-roam\/v1$/, replacement: path.join(SDK_V1, "index.ts") },
+			{ find: /^@earendil-works\/ultron-roam\/v1\/web\/kit$/, replacement: path.join(SDK_V1, "web-kit.ts") },
+			{ find: /^@earendil-works\/ultron-roam\/v1\/web$/, replacement: path.join(SDK_V1, "web.ts") },
+			{ find: /^@earendil-works\/ultron-roam\/v1$/, replacement: path.join(SDK_V1, "index.ts") },
 		],
 	},
 	build: {

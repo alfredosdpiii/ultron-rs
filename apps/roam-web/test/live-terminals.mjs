@@ -48,7 +48,7 @@ async function waitForHealth(baseUrl, maxAttempts = 150) {
 	let lastErr = "no response";
 	for (let attempt = 0; attempt < maxAttempts; attempt++) {
 		try {
-			const res = await fetch(`${baseUrl}/_pi-roam/health`);
+			const res = await fetch(`${baseUrl}/_ultron-roam/health`);
 			if (res.ok) return await res.json();
 			lastErr = `HTTP ${res.status}`;
 		} catch (err) {
@@ -66,7 +66,7 @@ function extractTokenFromUrl(url) {
 }
 
 async function redeemToken(baseUrl, token) {
-	const res = await fetch(`${baseUrl}/_pi-roam/redeem`, {
+	const res = await fetch(`${baseUrl}/_ultron-roam/redeem`, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Origin: baseUrl },
 		body: JSON.stringify({ token, label: "live-terminals-e2e" }),
@@ -137,7 +137,7 @@ async function main() {
 		const redeemed = await redeemToken(baseUrl, extractTokenFromUrl(ownerLink.url));
 		const bearer = redeemed.token;
 
-		const opened = await apiPost(baseUrl, bearer, "/_pi-roam/terminals", {
+		const opened = await apiPost(baseUrl, bearer, "/_ultron-roam/terminals", {
 			program: "/bin/sh",
 			args: ["-c", "i=1; while [ $i -le 400 ]; do echo LIVE_TICK:$i; i=$((i+1)); sleep 0.05; done"],
 			cols: 80,
@@ -195,7 +195,7 @@ async function main() {
 		assert.equal(pidAfter, termPid);
 		assert.ok(seqAfter > seqBefore, `expected seqAfter (${seqAfter}) > seqBefore (${seqBefore})`);
 
-		const viewerTicket = await apiPost(baseUrl, bearer, "/_pi-roam/terminals/ticket", {
+		const viewerTicket = await apiPost(baseUrl, bearer, "/_ultron-roam/terminals/ticket", {
 			id: termId,
 			principal: "guest-viewer",
 			writable: false,
@@ -204,7 +204,7 @@ async function main() {
 			async ({ base, tid, tkt, tok }) => {
 				const wsBase = base.replace(/^http:/, "ws:");
 				const ws = new WebSocket(
-					`${wsBase}/_pi-roam/terminals/ws?id=${encodeURIComponent(tid)}&ticket=${encodeURIComponent(tkt)}&afterSeq=0`,
+					`${wsBase}/_ultron-roam/terminals/ws?id=${encodeURIComponent(tid)}&ticket=${encodeURIComponent(tkt)}&afterSeq=0`,
 					["roam.terminals.v1", `pi.token.${tok}`],
 				);
 				await new Promise((resolve, reject) => {
@@ -214,7 +214,7 @@ async function main() {
 				const closedPromise = new Promise((resolve) => {
 					ws.onclose = (ev) => resolve(ev.code);
 				});
-				await fetch(`${base}/_pi-roam/terminals/revoke`, {
+				await fetch(`${base}/_ultron-roam/terminals/revoke`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json", Authorization: `Bearer ${tok}` },
 					body: JSON.stringify({ id: tid, principal: "guest-viewer" }),
@@ -225,7 +225,7 @@ async function main() {
 		);
 		assert.equal(revokedCloseCode, 4003, `revoked viewer must lose socket with 4003, got ${revokedCloseCode}`);
 
-		const echoTerm = await apiPost(baseUrl, bearer, "/_pi-roam/terminals", {
+		const echoTerm = await apiPost(baseUrl, bearer, "/_ultron-roam/terminals", {
 			program: "/bin/sh",
 			args: [
 				"-c",
@@ -234,7 +234,7 @@ async function main() {
 			cols: 80,
 			rows: 24,
 		});
-		const echoTicket = await apiPost(baseUrl, bearer, "/_pi-roam/terminals/ticket", {
+		const echoTicket = await apiPost(baseUrl, bearer, "/_ultron-roam/terminals/ticket", {
 			id: echoTerm.terminal.id,
 			writable: true,
 		});
@@ -242,7 +242,7 @@ async function main() {
 			async ({ base, tid, tkt, tok }) => {
 				const wsBase = base.replace(/^http:/, "ws:");
 				const ws = new WebSocket(
-					`${wsBase}/_pi-roam/terminals/ws?id=${encodeURIComponent(tid)}&ticket=${encodeURIComponent(tkt)}&afterSeq=0`,
+					`${wsBase}/_ultron-roam/terminals/ws?id=${encodeURIComponent(tid)}&ticket=${encodeURIComponent(tkt)}&afterSeq=0`,
 					["roam.terminals.v1", `pi.token.${tok}`],
 				);
 				await new Promise((resolve, reject) => {
@@ -269,7 +269,7 @@ async function main() {
 			},
 			{ base: baseUrl, tid: echoTerm.terminal.id, tkt: echoTicket.ticket.ticketId, tok: bearer },
 		);
-		await apiPost(baseUrl, bearer, "/_pi-roam/terminals/close", { id: echoTerm.terminal.id });
+		await apiPost(baseUrl, bearer, "/_ultron-roam/terminals/close", { id: echoTerm.terminal.id });
 		const sorted = [...samplesMs].sort((a, b) => a - b);
 		const p50 = percentile(sorted, 50);
 		const p95 = percentile(sorted, 95);

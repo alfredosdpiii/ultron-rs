@@ -72,7 +72,7 @@ pub fn verify_state_hash_ct(expected_hash: &[u8; 32], candidate_token: &str) -> 
 }
 
 pub fn verify_digest_ct(expected: &[u8; 32], actual: &[u8; 32]) -> bool {
-    const DOMAIN_KEY: &[u8] = b"pi-roam-oauth-ct-compare-v1";
+    const DOMAIN_KEY: &[u8] = b"ultron-roam-oauth-ct-compare-v1";
     let key = hmac::Key::new(hmac::HMAC_SHA256, DOMAIN_KEY);
     let tag = hmac::sign(&key, expected);
     hmac::verify(&key, actual, tag.as_ref()).is_ok()

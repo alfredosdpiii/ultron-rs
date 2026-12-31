@@ -13,9 +13,6 @@ const ALIASES = {
 	"@ultron/roam/v1": path.join(SDK_V1, "index.ts"),
 	"@ultron/roam/v1/web": path.join(SDK_V1, "web.ts"),
 	"@ultron/roam/v1/web/kit": path.join(SDK_V1, "web-kit.ts"),
-	"@earendil-works/pi-roam/v1": path.join(SDK_V1, "index.ts"),
-	"@earendil-works/pi-roam/v1/web": path.join(SDK_V1, "web.ts"),
-	"@earendil-works/pi-roam/v1/web/kit": path.join(SDK_V1, "web-kit.ts"),
 };
 
 registerHooks({
@@ -218,7 +215,7 @@ test("i18n_hook locale fallback, interpolation, missing-key/placeholder diagnost
 		locale: "fr",
 		onDiagnostic: (ev) => diags.push(ev),
 	});
-	assert.equal(t("pi.shell.brand"), "Pi Roam");
+	assert.equal(t("pi.shell.brand"), "Ultron Roam");
 	assert.equal(t("pi.shell.metrics.subs", { count: 3 }), "Active subscriptions: 3");
 
 	assert.equal(t("pi.shell.metrics.subs"), "Active subscriptions: {count}");
@@ -243,7 +240,7 @@ test("PWA registration, manifest check, update detection, and offline status", a
 		fetchImpl: async () => ({
 			ok: true,
 			status: 200,
-			json: async () => ({ name: "Pi Roam" }),
+			json: async () => ({ name: "Ultron Roam" }),
 		}),
 		serviceWorker: {
 			register: async (script, opts) => {
@@ -345,15 +342,15 @@ test("third-party web bundler keeps host peers external and serves dual-name imp
 		assert.equal(isExternalHostPeer(peer), true, `expected ${peer} to be external`);
 	}
 
-	const importMap = createImportMapEntries("/_pi-roam/peers");
-	assert.equal(importMap["@earendil-works/pi-roam/v1/web"], importMap["@ultron/roam/v1/web"]);
-	assert.equal(importMap.react, "/_pi-roam/peers/react.js");
+	const importMap = createImportMapEntries("/_ultron-roam/peers");
+	assert.equal(importMap["@ultron/roam/v1/web"], "/_ultron-roam/peers/roam-v1-web.js");
+	assert.equal(importMap.react, "/_ultron-roam/peers/react.js");
 
 	const bundled = bundleThirdPartyWebFacet({
 		pluginId: "acme.tally",
 		entryCode: [
 			'import React from "react";',
-			'import { SUBPATH } from "@earendil-works/pi-roam/v1/web";',
+			'import { SUBPATH } from "@ultron/roam/v1/web";',
 			'import { formatCount } from "./helper.mjs";',
 			"export function view(n) { return [React, SUBPATH, formatCount(n)]; }",
 		].join("\n"),
@@ -362,9 +359,9 @@ test("third-party web bundler keeps host peers external and serves dual-name imp
 		},
 	});
 
-	assert.deepEqual(bundled.externalPeers, ["@earendil-works/pi-roam/v1/web", "react"]);
+	assert.deepEqual(bundled.externalPeers, ["@ultron/roam/v1/web", "react"]);
 	assert.match(bundled.code, /import React from "react";/);
-	assert.match(bundled.code, /import \{ SUBPATH \} from "@earendil-works\/pi-roam\/v1\/web";/);
+	assert.match(bundled.code, /import \{ SUBPATH \} from "@ultron\/roam\/v1\/web";/);
 	assert.match(bundled.code, /function formatCount\(n\)/);
 	assert.equal(bundled.contentHash.length, 8);
 
@@ -372,7 +369,7 @@ test("third-party web bundler keeps host peers external and serves dual-name imp
 		() =>
 			bundleThirdPartyWebFacet({
 				pluginId: "acme.bad",
-				entryCode: 'import { secret } from "@earendil-works/pi-roam/internal"; export const x = secret;',
+				entryCode: 'import { secret } from "@ultron/roam/internal"; export const x = secret;',
 			}),
 		(err) => err instanceof WebBundlerError && err.code === "unsupported-module",
 	);
@@ -503,8 +500,8 @@ test("PR-30 PreferencesSyncClient reconciles 409 optimistic revision conflicts a
 
 test("GenerationController reloads affected third-party web bundles without changing server PID and detects stale tabs", async () => {
 	assert.equal(
-		buildPluginBundleUrl("/_pi-roam", "acme.live", 2),
-		"/_pi-roam/plugins/acme.live/web.js?gen=2",
+		buildPluginBundleUrl("/_ultron-roam", "acme.live", 2),
+		"/_ultron-roam/plugins/acme.live/web.js?gen=2",
 	);
 
 	const fetched = [];
@@ -787,15 +784,15 @@ test("PR-38 share: forbidden action stripping, back-navigation revoke clearing, 
 	assert.equal(canCommitDialog(2, 3), false);
 
 	let copiedText = "";
-	const okCopy = await copyInviteLink("http://127.0.0.1/_pi-roam/redeem#token=abc", {
+	const okCopy = await copyInviteLink("http://127.0.0.1/_ultron-roam/redeem#token=abc", {
 		writeText: async (txt) => { copiedText = txt; },
 	});
 	assert.equal(okCopy.copied, true);
-	assert.equal(copiedText, "http://127.0.0.1/_pi-roam/redeem#token=abc");
+	assert.equal(copiedText, "http://127.0.0.1/_ultron-roam/redeem#token=abc");
 
-	const fallbackCopy = await copyInviteLink("http://127.0.0.1/_pi-roam/redeem#token=xyz", null);
+	const fallbackCopy = await copyInviteLink("http://127.0.0.1/_ultron-roam/redeem#token=xyz", null);
 	assert.equal(fallbackCopy.copied, false);
-	assert.equal(fallbackCopy.fallbackText, "http://127.0.0.1/_pi-roam/redeem#token=xyz");
+	assert.equal(fallbackCopy.fallbackText, "http://127.0.0.1/_ultron-roam/redeem#token=xyz");
 });
 
 const {
